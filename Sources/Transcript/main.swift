@@ -63,8 +63,13 @@ if arguments.first == "--listen" {
     capture.start()
 
     FileHandle.standardError.write("listening — ctrl-c to stop\n".data(using: .utf8)!)
-    // `SCStream` delivers on its own queue; park the main thread on the run
-    // loop so the process stays alive without spinning.
+
+    // `RunLoop.run()` returns immediately when the loop has no input sources,
+    // and at this point it has none: the starvation timer is only attached once
+    // capture starts. Without something holding it open the process falls
+    // straight through and the 0.5 s start check never fires. This timer does
+    // nothing except keep the loop alive so the main queue keeps being drained.
+    Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in }
     RunLoop.main.run()
 }
 

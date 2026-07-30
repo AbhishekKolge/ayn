@@ -29,7 +29,17 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     private let converter = AudioFormatConverter()
     private var sawFirstBuffer = false
     private var lastBufferAt = Date()
-    private var starvationTimer: Timer?
+
+    /// Timers are queue-based rather than `Timer`/`DispatchQueue.main`.
+    ///
+    /// Both of those need the main run loop, and in the headless `--listen`
+    /// path the Swift concurrency executor is blocked inside `RunLoop.main.run()`
+    /// so neither ever fires — the start check silently never ran. A dispatch
+    /// source on a private queue has no such dependency and behaves the same
+    /// under `NSApplication.run`.
+    private let timerQueue = DispatchQueue(label: "dev.abhishek.transcript.capture-timers")
+    private var startTimer: DispatchSourceTimer?
+    private var starvationTimer: DispatchSourceTimer?
 
     public init(
         onSamples: @escaping ([Float]) -> Void,
@@ -65,8 +75,11 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
 
         // If no audio arrives promptly the stream never really started, and the
         // caller would otherwise wait forever.
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.startTimeout) { [weak self] in
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+        timer.schedule(deadline: .now() + Self.startTimeout)
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
+            self.startTimer = nil
             if self.sawFirstBuffer {
                 self.onEvent(.started)
                 self.beginStarvationWatch()
@@ -75,10 +88,14 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
                 self.onEvent(.streamFailed)
             }
         }
+        startTimer = timer
+        timer.resume()
     }
 
     public func stop() {
-        starvationTimer?.invalidate()
+        startTimer?.cancel()
+        startTimer = nil
+        starvationTimer?.cancel()
         starvationTimer = nil
         stream?.stopCapture()
         stream = nil
@@ -106,9 +123,11 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
 
     private func beginStarvationWatch() {
         lastBufferAt = Date()
-        starvationTimer?.invalidate()
-        starvationTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) {
-            [weak self] _ in
+        starvationTimer?.cancel()
+
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
+        timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
             guard Date().timeIntervalSince(self.lastBufferAt) > Self.starvationTimeout else {
                 return
@@ -116,6 +135,8 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             self.stop()
             self.onEvent(.starved)
         }
+        starvationTimer = timer
+        timer.resume()
     }
 
     public func stream(
