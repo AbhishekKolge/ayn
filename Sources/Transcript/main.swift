@@ -1,10 +1,35 @@
+import AppKit
 import Foundation
 import TranscriptCore
+
 
 // Debug entry points, kept for the life of the project: every layer above the
 // segmenter needs either permissions or gigabytes of weights to reach, so
 // without these the only way to test a change is a live call.
 let arguments = Array(CommandLine.arguments.dropFirst())
+
+if arguments.first == "--hud-preview" {
+    // Exercises the window with fake captions, so layout and fullscreen
+    // behaviour can be checked without models or permissions.
+    await MainActor.run {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+
+        let store = CaptionStore()
+        let status = HUDStatus()
+        status.phase = .listening
+
+        let panel = HUDPanel(store: store, status: status, onToggle: {})
+        panel.show()
+
+        store.complete(index: 0, text: "Where are you going? I saw you at the market yesterday.")
+        store.complete(index: 1, text: "The meeting was moved to four o'clock.")
+        store.complete(index: 2, text: "He said he would drop by after lunch.")
+        store.beginSegment(index: 3)
+
+        application.run()
+    }
+}
 
 if arguments.first == "--fetch-asr" {
     do {
