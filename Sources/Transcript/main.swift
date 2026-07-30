@@ -27,6 +27,25 @@ if arguments.first == "--fetch-asr" {
     }
 }
 
+if arguments.count == 2, arguments[0] == "--transcribe" {
+    do {
+        let transcriber = ArabicTranscriber()
+        try await transcriber.load { fraction in
+            FileHandle.standardError.write("asr \(Int(fraction * 100))%\n".data(using: .utf8)!)
+        }
+        let samples = try WavReader.samples(at: URL(fileURLWithPath: arguments[1]))
+        let started = Date()
+        let arabic = try await transcriber.transcribe(samples)
+        print(arabic)
+        FileHandle.standardError.write(
+            String(format: "decode %.2fs\n", Date().timeIntervalSince(started)).data(using: .utf8)!)
+        exit(0)
+    } catch {
+        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}
+
 guard arguments.count == 2, arguments[0] == "--translate" else {
     print("usage: Transcript --translate \"<arabic text>\"")
     exit(2)
