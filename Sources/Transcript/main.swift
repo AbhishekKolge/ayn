@@ -27,6 +27,47 @@ if arguments.first == "--fetch-asr" {
     }
 }
 
+if arguments.first == "--listen" {
+    let store = await CaptionStore()
+    let pipeline = CaptionPipeline(
+        transcriber: ArabicTranscriber(),
+        translator: Translator(),
+        store: store
+    )
+    pipeline.logTimings = true
+    pipeline.onCaption = { index, english in
+        print("[\(index)] \(english)")
+    }
+
+    do {
+        try await pipeline.prepare { stage, fraction in
+            FileHandle.standardError.write(
+                "\(stage) \(Int(fraction * 100))%\n".data(using: .utf8)!)
+        }
+    } catch {
+        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+
+    await pipeline.begin()
+
+    let capture = SystemAudioCapture(
+        onSamples: { pipeline.append($0) },
+        onEvent: { event in
+            FileHandle.standardError.write("capture: \(event)\n".data(using: .utf8)!)
+            if event == .permissionDenied || event == .noDisplay || event == .streamFailed {
+                exit(1)
+            }
+        }
+    )
+    capture.start()
+
+    FileHandle.standardError.write("listening — ctrl-c to stop\n".data(using: .utf8)!)
+    // `SCStream` delivers on its own queue; park the main thread on the run
+    // loop so the process stays alive without spinning.
+    RunLoop.main.run()
+}
+
 if arguments.count >= 2, arguments[0] == "--file" {
     do {
         let store = await CaptionStore()

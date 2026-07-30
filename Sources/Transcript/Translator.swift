@@ -58,10 +58,21 @@ public actor Translator {
 
     public func load(progress: @Sendable @escaping (Double) -> Void) async throws {
         guard container == nil else { return }
+
+        // A leading slash or tilde means a locally converted model rather than a
+        // Hub repository — the two take different `ModelConfiguration` inits.
+        let configuration: ModelConfiguration
+        if modelID.hasPrefix("/") || modelID.hasPrefix("~") {
+            configuration = ModelConfiguration(
+                directory: URL(fileURLWithPath: (modelID as NSString).expandingTildeInPath))
+        } else {
+            configuration = ModelConfiguration(id: modelID)
+        }
+
         container = try await LLMModelFactory.shared.loadContainer(
             from: #hubDownloader(),
             using: #huggingFaceTokenizerLoader(),
-            configuration: ModelConfiguration(id: modelID)
+            configuration: configuration
         ) { downloadProgress in
             progress(downloadProgress.fractionCompleted)
         }
