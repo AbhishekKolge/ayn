@@ -27,6 +27,49 @@ if arguments.first == "--fetch-asr" {
     }
 }
 
+if arguments.count >= 2, arguments[0] == "--file" {
+    do {
+        let store = await CaptionStore()
+        let pipeline = CaptionPipeline(
+            transcriber: ArabicTranscriber(),
+            translator: arguments.count >= 3 ? Translator(modelID: arguments[2]) : Translator(),
+            store: store
+        )
+        pipeline.logTimings = true
+        pipeline.onCaption = { index, english in
+            print("[\(index)] \(english)")
+        }
+
+        try await pipeline.prepare { stage, fraction in
+            FileHandle.standardError.write(
+                "\(stage) \(Int(fraction * 100))%\n".data(using: .utf8)!)
+        }
+
+        let samples = try WavReader.samples(at: URL(fileURLWithPath: arguments[1]))
+        let started = Date()
+        await pipeline.begin()
+
+        // Feed in 100 ms slices so the segmenter sees the same frame cadence a
+        // live stream produces, rather than one enormous buffer.
+        let slice = AudioSegmenter.sampleRate / 10
+        for offset in stride(from: 0, to: samples.count, by: slice) {
+            pipeline.append(Array(samples[offset..<min(offset + slice, samples.count)]))
+        }
+        await pipeline.finish()
+
+        FileHandle.standardError.write(
+            String(
+                format: "pipeline %.2fs for %.1fs of audio\n",
+                Date().timeIntervalSince(started),
+                Double(samples.count) / Double(AudioSegmenter.sampleRate)
+            ).data(using: .utf8)!)
+        exit(0)
+    } catch {
+        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}
+
 if arguments.count == 2, arguments[0] == "--transcribe" {
     do {
         let transcriber = ArabicTranscriber()
