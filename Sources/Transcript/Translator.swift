@@ -21,22 +21,30 @@ public actor Translator {
     /// "Unsupported model type: cohere2". The whole Cohere family is out on
     /// this runtime.
     ///
-    /// Qwen3 8B, chosen by measurement against 4B and 14B on the same fixture.
+    /// SILMA-9B, an Arabic-specialised gemma2 model, converted to 4-bit locally.
     ///
-    /// 14B does not fit. With the ASR resident it pushes a 16 GB machine into
-    /// paging, and the symptom is not subtle: the first decode took 14 s and the
-    /// first translation 52 s, varying between 35 s and 112 s across identical
-    /// runs. Steady state was fine, which is what makes it a trap.
+    /// Chosen over Qwen3 8B on a dialect benchmark it won outright: it keeps the
+    /// intensifier in Gulf "حار مرة", renders Yemeni "متى بتجي عندنا" as "coming
+    /// to us" rather than "coming over", and — the one that decides it — reads
+    /// "انتظرك من ساعة" as "I've been waiting for you for an hour" where Qwen
+    /// inverted it into the command "Wait for an hour". Costs ~1.1 s per caption
+    /// against Qwen's ~0.9 s.
     ///
-    /// 4B fits easily and is fastest, but mistranslates: it renders a
-    /// second-person `shuft` as first person, and turns "see you there, God
-    /// willing" into "may God grant it to you".
-    ///
-    /// 8B gets that line right, runs faster than real time end to end, and
-    /// leaves headroom. Arabic-native models (SILMA-9B, Fanar-1-9B, both gemma2;
-    /// ALLaM-7B, llama) would likely be better still, but none ship a 4-bit MLX
-    /// conversion.
-    public static let defaultModelID = "mlx-community/Qwen3-8B-4bit"
+    /// Also considered: 14B Qwen pages on a 16 GB machine (first translation
+    /// swung 35–112 s across identical runs), 4B mistranslates person, and the
+    /// entire Cohere family — Aya Expanse, Command R7B — fails to load.
+    public static let defaultModelID = localSILMAPath ?? fallbackModelID
+
+    /// Used when SILMA has not been converted on this machine. SILMA has no
+    /// published 4-bit MLX build, so a fresh checkout cannot download it.
+    public static let fallbackModelID = "mlx-community/Qwen3-8B-4bit"
+
+    private static var localSILMAPath: String? {
+        let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Transcript/SILMA-9B-4bit", isDirectory: true)
+        let manifest = path.appendingPathComponent("config.json")
+        return FileManager.default.fileExists(atPath: manifest.path) ? path.path : nil
+    }
 
     public enum TranslatorError: LocalizedError {
         case notLoaded
@@ -54,6 +62,14 @@ public actor Translator {
 
     public init(modelID: String = Translator.defaultModelID) {
         self.modelID = modelID
+    }
+
+    /// Gemma-family chat templates have no system role, so the instructions have
+    /// to ride along in the first user turn. Matched on the model name because
+    /// the template is not inspectable before the model is loaded.
+    private var foldsSystemPrompt: Bool {
+        let name = modelID.lowercased()
+        return name.contains("gemma") || name.contains("silma") || name.contains("fanar")
     }
 
     public func load(progress: @Sendable @escaping (Double) -> Void) async throws {
@@ -81,7 +97,11 @@ public actor Translator {
     public func translate(_ arabic: String, context: [TranslationExchange]) async throws -> String {
         guard let container else { throw TranslatorError.notLoaded }
 
-        let messages = TranslationPrompt.messages(arabic: arabic, context: context).map {
+        let messages = TranslationPrompt.messages(
+            arabic: arabic,
+            context: context,
+            foldSystemIntoFirstUser: foldsSystemPrompt
+        ).map {
             switch $0.role {
             case .system: return Chat.Message.system($0.content)
             case .user: return Chat.Message.user($0.content)

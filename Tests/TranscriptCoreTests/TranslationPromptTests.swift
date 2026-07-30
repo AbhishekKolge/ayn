@@ -58,4 +58,26 @@ final class TranslationPromptTests: XCTestCase {
     func testMaxTokensHandlesEmptyInput() {
         XCTAssertEqual(TranslationPrompt.maxTokens(forArabic: "   "), 32)
     }
+
+    func testFoldedSystemPromptEmitsNoSystemTurn() {
+        let messages = TranslationPrompt.messages(
+            arabic: "مرحبا", context: [], foldSystemIntoFirstUser: true)
+
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertEqual(messages[0].role, .user)
+        XCTAssertTrue(messages[0].content.contains(TranslationPrompt.systemPrompt))
+        XCTAssertTrue(messages[0].content.hasSuffix("مرحبا"))
+    }
+
+    func testFoldedSystemPromptAttachesToTheOldestTurnNotTheCurrent() {
+        let messages = TranslationPrompt.messages(
+            arabic: "مرحبا", context: [exchange1], foldSystemIntoFirstUser: true)
+
+        XCTAssertEqual(messages.count, 3, "one exchange (2 turns) + current, no system turn")
+        XCTAssertTrue(
+            messages[0].content.contains(TranslationPrompt.systemPrompt),
+            "instructions belong on the first turn the model reads")
+        XCTAssertTrue(messages[0].content.hasSuffix("أ"))
+        XCTAssertFalse(messages[2].content.contains(TranslationPrompt.systemPrompt))
+    }
 }

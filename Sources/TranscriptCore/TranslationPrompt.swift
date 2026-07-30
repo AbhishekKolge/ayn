@@ -60,18 +60,36 @@ public enum TranslationPrompt {
         rest out.
         """
 
+    /// `foldSystemIntoFirstUser` merges the instructions into the first user
+    /// turn instead of emitting a system turn.
+    ///
+    /// Gemma-family chat templates have no system role. Sending one gets it
+    /// silently dropped, and the model then reads the Arabic as conversation
+    /// rather than as something to translate — SILMA-9B answered every test
+    /// sentence in Arabic instead of translating it.
     public static func messages(
         arabic: String,
-        context: [TranslationExchange]
+        context: [TranslationExchange],
+        foldSystemIntoFirstUser: Bool = false
     ) -> [PromptMessage] {
-        var messages = [PromptMessage(role: .system, content: systemPrompt)]
-
-        for exchange in context.suffix(contextWindow) {
-            messages.append(PromptMessage(role: .user, content: exchange.arabic))
-            messages.append(PromptMessage(role: .assistant, content: exchange.english))
+        var messages: [PromptMessage] = []
+        if !foldSystemIntoFirstUser {
+            messages.append(PromptMessage(role: .system, content: systemPrompt))
         }
 
-        messages.append(PromptMessage(role: .user, content: arabic))
+        var turns: [PromptMessage] = []
+        for exchange in context.suffix(contextWindow) {
+            turns.append(PromptMessage(role: .user, content: exchange.arabic))
+            turns.append(PromptMessage(role: .assistant, content: exchange.english))
+        }
+        turns.append(PromptMessage(role: .user, content: arabic))
+
+        if foldSystemIntoFirstUser, let first = turns.first {
+            turns[0] = PromptMessage(
+                role: .user, content: "\(systemPrompt)\n\n\(first.content)")
+        }
+
+        messages.append(contentsOf: turns)
         return messages
     }
 
