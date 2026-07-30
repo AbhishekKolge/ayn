@@ -1,8 +1,31 @@
 import Foundation
+import TranscriptCore
 
-// A debug entry point, kept for the life of the project: it is how the
-// translator is exercised without audio, a model, or a live call.
+// Debug entry points, kept for the life of the project: every layer above the
+// segmenter needs either permissions or gigabytes of weights to reach, so
+// without these the only way to test a change is a live call.
 let arguments = Array(CommandLine.arguments.dropFirst())
+
+if arguments.first == "--fetch-asr" {
+    do {
+        let directory = try await CohereArtifacts.ensurePresent { fraction in
+            FileHandle.standardError.write("download \(Int(fraction * 100))%\n".data(using: .utf8)!)
+        }
+        let manifest = try CohereArtifacts.loadManifest(at: directory)
+        let raw = try CohereArtifacts.rawManifest(at: directory)
+        let ids = CoherePromptTemplate.promptIDs(
+            template: raw.promptIDs, idToToken: raw.idToToken)
+
+        print("directory: \(directory.path)")
+        print("model: \(manifest.modelID)")
+        print("window: \(manifest.maxAudioSamples) samples (\(manifest.maxAudioSeconds)s)")
+        print("prompt ids: \(raw.promptIDs) -> arabic: \(ids)")
+        exit(0)
+    } catch {
+        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
+        exit(1)
+    }
+}
 
 guard arguments.count == 2, arguments[0] == "--translate" else {
     print("usage: Transcript --translate \"<arabic text>\"")

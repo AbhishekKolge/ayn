@@ -1,6 +1,11 @@
 import Foundation
+// `HuggingFace` and `Tokenizers` look unused, but the MLXHuggingFace macros
+// expand into `HubClient` and `Tokenizers` references at this call site.
+import HuggingFace
+import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
+import Tokenizers
 import TranscriptCore
 
 /// Translates Arabic transcript text to English with a local MLX model.
@@ -35,6 +40,8 @@ public actor Translator {
     public func load(progress: @Sendable @escaping (Double) -> Void) async throws {
         guard container == nil else { return }
         container = try await LLMModelFactory.shared.loadContainer(
+            from: #hubDownloader(),
+            using: #huggingFaceTokenizerLoader(),
             configuration: ModelConfiguration(id: modelID)
         ) { downloadProgress in
             progress(downloadProgress.fractionCompleted)
