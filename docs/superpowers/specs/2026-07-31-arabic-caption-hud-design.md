@@ -30,9 +30,25 @@ idiom as text and has room to reason about register; the speech model only has
 to hear.
 
 Cohere Transcribe is the ASR because it supports Arabic, runs 6-bit on the ANE,
-and is already packaged as a CoreML pipeline. Aya Expanse is the translator
-because it is the same lab's multilingual model, with Arabic among its 23
-flagship languages, and it is the strongest small open model on Arabic dialect.
+and is already packaged as a CoreML pipeline.
+
+Aya Expanse was chosen as the translator for the same reason — Cohere's own
+multilingual model, Arabic among its 23 flagship languages — and it does not
+load. The only 4-bit MLX conversion lacks LayerNorm biases that mlx-swift-lm's
+`CohereModel` expects, and Command R7B fails earlier with "Unsupported model
+type: cohere2", so the whole Cohere family is out on this runtime. Gemma 3 4B's
+4-bit repository is the multimodal variant and its attention shapes do not match
+the text-only model.
+
+**Qwen3 8B is the translator**, settled by measurement rather than preference.
+14B does not fit: with the ASR resident it pushes a 16 GB machine into paging,
+and the first translation swung between 35 s and 112 s across identical runs
+while steady state stayed fast. 4B fits easily and is quickest but mistranslates
+person and idiom. 8B is correct on the test set and still beats real time.
+
+Arabic-native models would likely be better — SILMA-9B and Fanar-1-9B are gemma2,
+ALLaM-7B is llama, all architectures the runtime supports — but none ship a
+4-bit MLX conversion, so using one means converting it first.
 
 ## Architecture
 
@@ -197,10 +213,22 @@ status area and the button stays disabled until ready. ~6 GB total, once.
 
 ## Packaging
 
+The build must go through `xcodebuild`, not `swift build`. mlx-swift's own
+README states that SwiftPM on the command line cannot compile the Metal shaders;
+the resulting binary links and runs and then dies on first inference with
+"Failed to load the default metallib". Only `xcodebuild` emits
+`mlx-swift_Cmlx.bundle`. It additionally needs `-skipPackagePluginValidation`
+(mlx-swift ships a CudaBuild plugin) and `-skipMacroValidation` (MLXHuggingFace
+ships macros), both of which otherwise want interactive trust.
+
+The Metal Toolchain is a separate Xcode component and is not installed by
+default on Xcode 26: `xcodebuild -downloadComponent MetalToolchain`. Without it
+the shaders silently do not compile.
+
 SwiftPM emits a bare binary, but Screen Recording permission is keyed to a
 bundle's code signature. `build.sh` therefore:
 
-1. `swift build -c release`
+1. `xcodebuild -scheme Transcript -configuration Release`
 2. Assembles `Transcript.app` — `Info.plist` with `CFBundleIdentifier`,
    `LSUIElement`, and no microphone usage description, since the mic is never
    touched.
