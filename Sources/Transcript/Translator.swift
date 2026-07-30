@@ -14,10 +14,16 @@ import TranscriptCore
 /// slow part — several seconds and several GB — so it happens eagerly at
 /// launch, never on the first caption.
 public actor Translator {
-    /// Aya Expanse is Cohere's multilingual model; Arabic is one of its 23
-    /// flagship languages, which is what this app needs across Egyptian, Gulf,
-    /// Levantine, and Yemeni speakers in one call.
-    public static let defaultModelID = "mlx-community/aya-expanse-8b-4bit"
+    /// Aya Expanse was the intended model — Cohere's own multilingual model,
+    /// with Arabic among its flagship languages. It does not load: the only
+    /// 4-bit MLX conversion has no LayerNorm biases where mlx-swift-lm's
+    /// `CohereModel` expects them, and Command R7B fails earlier still with
+    /// "Unsupported model type: cohere2". The whole Cohere family is out on
+    /// this runtime.
+    ///
+    /// Qwen3 4B is what remains and it holds up: correct on Levantine and Gulf
+    /// test sentences, and ~0.43 s per caption against Aya's projected ~1 s.
+    public static let defaultModelID = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
 
     public enum TranslatorError: LocalizedError {
         case notLoaded

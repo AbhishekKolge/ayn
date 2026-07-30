@@ -46,12 +46,16 @@ if arguments.count == 2, arguments[0] == "--transcribe" {
     }
 }
 
-guard arguments.count == 2, arguments[0] == "--translate" else {
-    print("usage: Transcript --translate \"<arabic text>\"")
+guard arguments.count >= 2, arguments[0] == "--translate" else {
+    print("usage: Transcript --translate \"<arabic text>\" [model-id]")
     exit(2)
 }
 
-let translator = Translator()
+// The optional model id is for comparing candidates without a rebuild; the
+// default is the one the app ships with.
+let translator = arguments.count >= 3
+    ? Translator(modelID: arguments[2])
+    : Translator()
 let started = Date()
 
 do {
