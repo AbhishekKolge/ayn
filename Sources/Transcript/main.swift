@@ -160,8 +160,30 @@ if arguments.count == 2, arguments[0] == "--transcribe" {
     }
 }
 
+if arguments.isEmpty {
+    // No debug flag: run the app.
+    await MainActor.run {
+        let application = NSApplication.shared
+        let controller = AppController()
+        application.delegate = controller
+        application.setActivationPolicy(.accessory)
+        application.run()
+    }
+    exit(0)
+}
+
 guard arguments.count >= 2, arguments[0] == "--translate" else {
-    print("usage: Transcript --translate \"<arabic text>\" [model-id]")
+    print(
+        """
+        usage:
+          Transcript                        run the app
+          Transcript --translate "<arabic>" [model-id]
+          Transcript --transcribe <audio>
+          Transcript --file <audio> [model-id]
+          Transcript --listen
+          Transcript --hud-preview
+          Transcript --fetch-asr
+        """)
     exit(2)
 }
 
