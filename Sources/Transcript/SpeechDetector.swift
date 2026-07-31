@@ -33,7 +33,7 @@ public actor SpeechDetector {
     /// biggest lever on caption lag, paid once per caption.
     private let segmentation = VadSegmentationConfig(
         minSpeechDuration: 0.15,
-        minSilenceDuration: 0.35
+        minSilenceDuration: 0.20
     )
 
     public init() {}

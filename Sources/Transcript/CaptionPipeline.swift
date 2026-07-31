@@ -17,6 +17,16 @@ public final class CaptionPipeline {
     private var segmenter: AudioSegmenter?
     private var nextIndex = 0
 
+    /// Capture delivers buffers every few milliseconds on its own thread, and
+    /// both the segmenter and the VAD are stateful. Everything therefore goes
+    /// through one ordered consumer: a Task per buffer let audio reach the VAD
+    /// out of order and raced `cut()` against `append()` on a segmenter that is
+    /// not thread-safe. The symptom was scrambled audio and invented
+    /// transcripts — Cohere returned "I'm subscribing to this channel" for a
+    /// greeting.
+    private var audioContinuation: AsyncStream<[Float]>.Continuation?
+    private var audioTask: Task<Void, Never>?
+
     private var decodeContinuation: AsyncStream<(Int, [Float])>.Continuation?
     private var decodeTask: Task<Void, Never>?
     private var translateContinuation: AsyncStream<(Int, String)>.Continuation?
@@ -114,6 +124,18 @@ public final class CaptionPipeline {
             self?.enqueueDecode(samples)
         }
 
+        let (audioStream, audioContinuation) = AsyncStream<[Float]>.makeStream()
+        self.audioContinuation = audioContinuation
+        audioTask = Task { [weak self] in
+            for await samples in audioStream {
+                guard let self else { return }
+                self.segmenter?.append(samples)
+                if await self.detector.process(samples) {
+                    self.segmenter?.cut()
+                }
+            }
+        }
+
         let (decodeStream, decodeContinuation) = AsyncStream<(Int, [Float])>.makeStream()
         self.decodeContinuation = decodeContinuation
         decodeTask = Task { [weak self] in
@@ -195,17 +217,18 @@ public final class CaptionPipeline {
     }
 
     public func append(_ samples: [Float]) {
-        segmenter?.append(samples)
-        Task { [weak self] in
-            guard let self else { return }
-            if await self.detector.process(samples) {
-                self.segmenter?.cut()
-            }
-        }
+        audioContinuation?.yield(samples)
     }
 
     /// Closes both queues and waits for every in-flight segment to land.
     public func finish() async {
+        // Audio first: it is what still feeds segmentation, so closing a later
+        // queue before it would drop the final utterance.
+        audioContinuation?.finish()
+        audioContinuation = nil
+        await audioTask?.value
+        audioTask = nil
+
         previewTask?.cancel()
         previewTask = nil
         keepWarmTask?.cancel()
@@ -248,6 +271,18 @@ public final class CaptionPipeline {
     /// contended one.
     public var logTimings = false
 
+    /// Loudness of the audio actually handed to the recogniser.
+    ///
+    /// A near-perfect transcript from a file and a garbled one from the same
+    /// audio captured live means the capture path changed the signal, and level
+    /// is the first thing to rule out.
+    private static func levelStats(_ samples: [Float]) -> String {
+        guard !samples.isEmpty else { return "empty" }
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        let rms = (samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
+        return String(format: "peak=%.4f rms=%.4f", peak, rms)
+    }
+
     private func decode(index: Int, samples: [Float]) async {
         let store = self.store
         markActivity()
@@ -259,6 +294,12 @@ public final class CaptionPipeline {
                 Date().timeIntervalSince(started),
                 Double(samples.count) / Double(AudioSegmenter.sampleRate))
             Log.write(decodeLine)
+            // The Arabic alongside the English, so a bad caption can be blamed
+            // on the right stage. Without it "60% accurate" could equally be a
+            // misheard word or a mistranslated one, and those need opposite
+            // fixes.
+            Log.write("  ar[\(index)]: \(arabic)")
+            Log.write("  level[\(index)]: \(Self.levelStats(samples))")
             if logTimings {
                 FileHandle.standardError.write("  \(decodeLine)\n".data(using: .utf8)!)
             }
@@ -304,6 +345,7 @@ public final class CaptionPipeline {
             history.removeFirst(history.count - TranslationPrompt.contextWindow)
         }
 
+        Log.write("  en[\(index)]: \(english)")
         markActivity()
         await MainActor.run { store.complete(index: index, text: english) }
         onCaption?(index, english)

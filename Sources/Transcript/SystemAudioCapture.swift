@@ -144,10 +144,21 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
         _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of outputType: SCStreamOutputType
     ) {
-        sawFirstBuffer = true
         lastBufferAt = Date()
 
         guard sampleBuffer.isValid, let buffer = sampleBuffer.asPCMBuffer else { return }
+
+        // Logged once. A transcript that is clean from a file and garbled from
+        // the same audio captured live means the capture changed the signal,
+        // and the format it arrives in is the first suspect: reading
+        // interleaved stereo as planar yields exactly that kind of garble.
+        if !sawFirstBuffer {
+            sawFirstBuffer = true
+            let format = buffer.format
+            Log.write(
+                "capture format: \(format.sampleRate)Hz ch=\(format.channelCount) "
+                    + "interleaved=\(format.isInterleaved) frames=\(buffer.frameLength)")
+        }
         guard let samples = try? converter?.samples(from: buffer), !samples.isEmpty else { return }
         onSamples(samples)
     }

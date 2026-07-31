@@ -24,7 +24,7 @@ public actor ArabicTranscriber {
     /// The longest segment to hand the decoder. The manager chunks internally
     /// on energy boundaries, but a segment that fits the model's window in one
     /// piece avoids that split and the latency it adds.
-    public private(set) var maxSegmentSamples = AudioSegmenter.sampleRate * 5
+    public private(set) var maxSegmentSamples = AudioSegmenter.sampleRate * 6
 
     public init() {}
 
@@ -37,10 +37,12 @@ public actor ArabicTranscriber {
 
         promptIDs = CoherePromptTemplate.promptIDs(
             template: raw.promptIDs, idToToken: raw.idToToken)
-        // 5s, not the model's 35s window. The cap is what bounds worst-case
-        // lag when a speaker never pauses, and a caption 35s behind the talker
-        // is useless no matter how accurate.
-        maxSegmentSamples = min(AudioSegmenter.sampleRate * 5, manifest.maxAudioSamples)
+        // 6s. The cap is a safety net for a speaker who never pauses, not the
+        // normal path — the VAD is. At 5s it fired constantly and sliced
+        // sentences mid-word, and Cohere given half a clause returns nonsense:
+        // "كيف حالك اليوم" came back as "كيف حالك الملك", and a whole sentence
+        // as "انا تو يا سلحفاه". Cutting on meaning beats cutting on a timer.
+        maxSegmentSamples = min(AudioSegmenter.sampleRate * 6, manifest.maxAudioSamples)
 
         let loaded = CohereTranscribeAsrManager()
         try await loaded.loadModels(from: directory, computeConfiguration: .aneSmall)
