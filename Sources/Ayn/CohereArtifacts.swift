@@ -1,5 +1,5 @@
 import Foundation
-import TranscriptCore
+import AynCore
 
 /// The subset of `coreml_manifest.json` this app reads.
 public struct CohereManifest: Decodable {
@@ -60,7 +60,7 @@ public enum CohereArtifacts {
 
     public static var cacheDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Transcript/\(repo)", isDirectory: true)
+            .appendingPathComponent("Ayn/\(repo)", isDirectory: true)
     }
 
     /// Downloads anything missing, validates the result, returns the directory.

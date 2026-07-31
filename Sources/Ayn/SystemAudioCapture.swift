@@ -39,7 +39,7 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     /// so neither ever fires — the start check silently never ran. A dispatch
     /// source on a private queue has no such dependency and behaves the same
     /// under `NSApplication.run`.
-    private let timerQueue = DispatchQueue(label: "dev.abhishek.transcript.capture-timers")
+    private let timerQueue = DispatchQueue(label: "dev.abhishek.ayn.capture-timers")
     private var starvationTimer: DispatchSourceTimer?
 
     public init(

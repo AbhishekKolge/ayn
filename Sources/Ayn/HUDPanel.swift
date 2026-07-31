@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import TranscriptCore
+import AynCore
 
 /// A floating caption window that survives fullscreen calls and never steals
 /// focus.
@@ -50,7 +50,7 @@ public final class HUDPanel {
         panel.contentView = visualEffect
         // Reopens where it was left. Set after contentView so the saved frame
         // is not overwritten by the content's intrinsic size.
-        panel.setFrameAutosaveName("TranscriptHUD")
+        panel.setFrameAutosaveName("AynHUD")
 
         if panel.frame.origin == .zero, let screen = NSScreen.main {
             let visible = screen.visibleFrame

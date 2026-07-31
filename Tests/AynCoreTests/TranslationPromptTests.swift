@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import TranscriptCore
+@testable import AynCore
 
 final class TranslationPromptTests: XCTestCase {
     private let exchange1 = TranslationExchange(arabic: "أ", english: "A")

@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import TranscriptCore
+import AynCore
 
 /// Runs an async body to completion from synchronous code.
 ///
@@ -274,12 +274,12 @@ if arguments.count >= 2, arguments[0] == "--translate" {
 print(
     """
     usage:
-      Transcript                        run the app
-      Transcript --translate "<arabic>" [model-id]
-      Transcript --transcribe <audio>
-      Transcript --file <audio> [model-id]
-      Transcript --listen
-      Transcript --hud-preview
-      Transcript --fetch-asr
+      Ayn                        run the app
+      Ayn --translate "<arabic>" [model-id]
+      Ayn --transcribe <audio>
+      Ayn --file <audio> [model-id]
+      Ayn --listen
+      Ayn --hud-preview
+      Ayn --fetch-asr
     """)
 exit(2)

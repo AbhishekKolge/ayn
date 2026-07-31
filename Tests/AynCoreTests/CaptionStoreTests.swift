@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import TranscriptCore
+@testable import AynCore
 
 @MainActor
 final class CaptionStoreTests: XCTestCase {

@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import TranscriptCore
+@testable import AynCore
 
 final class AudioSegmenterTests: XCTestCase {
     /// A 440 Hz tone at amplitude 0.3 has RMS ~0.212, far above the 0.005 silence floor.

@@ -6,7 +6,7 @@ import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
 import Tokenizers
-import TranscriptCore
+import AynCore
 
 /// Translates Arabic transcript text to English with a local MLX model.
 ///

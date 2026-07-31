@@ -1,7 +1,9 @@
-# Transcript
+# Ayn
 
 A macOS HUD that captions live calls in English from system audio, for
 conversations in Arabic — Modern Standard or dialect.
+
+Named for ع (`ayn`), the letter it wears in the menu bar.
 
 Everything runs on device. Audio and text never leave the machine.
 
@@ -22,7 +24,7 @@ Everything runs on device. Audio and text never leave the machine.
 
     ./build.sh
 
-Produces `dist/Transcript.app`.
+Produces `dist/Ayn.app`.
 
 The build goes through `xcodebuild`, not `swift build`. mlx-swift's own README
 states that SwiftPM on the command line cannot compile the Metal shaders, and
@@ -32,18 +34,18 @@ produce an app without it.
 
 ### Signing
 
-`build.sh` signs with a self-signed certificate named `Transcript Signing`.
+`build.sh` signs with a self-signed certificate named `Ayn Signing`.
 Create it once in Keychain Access → Certificate Assistant → Create a
 Certificate, as a **Code Signing**, **Self Signed Root** certificate.
 
 Without it the build falls back to ad-hoc signing, which changes identity on
 every rebuild — so macOS re-asks for Screen Recording each time.
 
-Override the name with `TRANSCRIPT_SIGNING_IDENTITY`.
+Override the name with `AYN_SIGNING_IDENTITY`.
 
 ## Running
 
-Launch `dist/Transcript.app`. It has no Dock icon; look for **ع** in the menu
+Launch `dist/Ayn.app`. It has no Dock icon; look for **ع** in the menu
 bar. The HUD appears bottom-centre and can be dragged anywhere.
 
 Both models load and warm at launch, which takes a while the first time. The
@@ -74,12 +76,12 @@ utterance ends.
 Every layer above the segmenter needs either permissions or gigabytes of
 weights to reach, so each stage has a way in that skips the ones below it.
 
-    Transcript --translate "<arabic>" [model-id]   translation only
-    Transcript --transcribe <audio>                Arabic transcript only
-    Transcript --file <audio> [model-id]           full pipeline, no capture
-    Transcript --listen                            full pipeline, captions to stdout
-    Transcript --hud-preview                       window only, fake captions
-    Transcript --fetch-asr                         download and validate the speech model
+    Ayn --translate "<arabic>" [model-id]   translation only
+    Ayn --transcribe <audio>                Arabic transcript only
+    Ayn --file <audio> [model-id]           full pipeline, no capture
+    Ayn --listen                            full pipeline, captions to stdout
+    Ayn --hud-preview                       window only, fake captions
+    Ayn --fetch-asr                         download and validate the speech model
 
 The optional `model-id` accepts either a Hugging Face repository or a path to a
 locally converted MLX model.
@@ -111,7 +113,7 @@ speech from a busy room, and no constant works across devices.
 
 ## Logs
 
-`~/Library/Logs/Transcript.log` records stage timings and capture events. It
+`~/Library/Logs/Ayn.log` records stage timings and capture events. It
 deliberately contains no transcript text: the app exists so that call contents
 stay on the machine, and writing them to a log file quietly undoes that.
 
@@ -119,6 +121,6 @@ stay on the machine, and writing them to a log file quietly undoes that.
 
     swift test
 
-The tested logic lives in `TranscriptCore`, which imports neither FluidAudio nor
+The tested logic lives in `AynCore`, which imports neither FluidAudio nor
 MLX nor AppKit. That isolation is what keeps the suite at under a tenth of a
 second instead of triggering a CoreML build.

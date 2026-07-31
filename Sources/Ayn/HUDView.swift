@@ -1,6 +1,6 @@
 import Observation
 import SwiftUI
-import TranscriptCore
+import AynCore
 
 @MainActor
 @Observable

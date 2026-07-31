@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Builds Transcript.app into dist/.
+# Builds Ayn.app into dist/.
 #
 # `xcodebuild`, not `swift build`. mlx-swift's own README states that SwiftPM on
 # the command line cannot compile the Metal shaders; the result links and runs
@@ -17,8 +17,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 DERIVED="${ROOT}/.build/xcode"
 PRODUCTS="${DERIVED}/Build/Products/Release"
-APP="${ROOT}/dist/Transcript.app"
-IDENTITY="${TRANSCRIPT_SIGNING_IDENTITY:-Transcript Signing}"
+APP="${ROOT}/dist/Ayn.app"
+IDENTITY="${AYN_SIGNING_IDENTITY:-Ayn Signing}"
 
 cd "${ROOT}"
 
@@ -26,7 +26,7 @@ cd "${ROOT}"
 # -skipMacroValidation: MLXHuggingFace ships the macros the translator needs.
 # Both otherwise require interactive trust that a script cannot give.
 xcodebuild build \
-    -scheme Transcript \
+    -scheme Ayn \
     -destination 'platform=macOS' \
     -configuration Release \
     -derivedDataPath "${DERIVED}" \
@@ -37,7 +37,7 @@ xcodebuild build \
 rm -rf "${APP}"
 mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
 
-cp "${PRODUCTS}/Transcript" "${APP}/Contents/MacOS/Transcript"
+cp "${PRODUCTS}/Ayn" "${APP}/Contents/MacOS/Ayn"
 cp "${ROOT}/Resources/Info.plist" "${APP}/Contents/Info.plist"
 
 # Resource bundles the dependencies emit. mlx-swift_Cmlx carries the Metal

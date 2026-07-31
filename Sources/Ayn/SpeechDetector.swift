@@ -1,6 +1,6 @@
 import FluidAudio
 import Foundation
-import TranscriptCore
+import AynCore
 
 /// Decides where an utterance ends, using Silero VAD.
 ///

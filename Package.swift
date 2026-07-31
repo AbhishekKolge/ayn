@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Transcript",
+    name: "Ayn",
     // `.v15` is only spelled that way from tools-version 6.0. The string form
     // is what FluidVoice uses to name macOS 15 from a 5.9 manifest.
     platforms: [.macOS("15.0")],
     products: [
-        .executable(name: "Transcript", targets: ["Transcript"])
+        .executable(name: "Ayn", targets: ["Ayn"])
     ],
     dependencies: [
         // The LLM libraries moved out of mlx-swift-examples into their own
@@ -34,11 +34,11 @@ let package = Package(
         // Foundation only. Keeping the tested logic free of FluidAudio, MLX,
         // and AppKit is what makes `swift test` compile in seconds instead of
         // triggering a CoreML build.
-        .target(name: "TranscriptCore"),
+        .target(name: "AynCore"),
         .executableTarget(
-            name: "Transcript",
+            name: "Ayn",
             dependencies: [
-                "TranscriptCore",
+                "AynCore",
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 // Supplies the `#hubDownloader()` / `#huggingFaceTokenizerLoader()`
@@ -49,6 +49,6 @@ let package = Package(
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ]
         ),
-        .testTarget(name: "TranscriptCoreTests", dependencies: ["TranscriptCore"]),
+        .testTarget(name: "AynCoreTests", dependencies: ["AynCore"]),
     ]
 )

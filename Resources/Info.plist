@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Transcript</string>
+    <string>Ayn</string>
     <key>CFBundleDisplayName</key>
-    <string>Transcript</string>
+    <string>Ayn</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.abhishek.transcript</string>
+    <string>dev.abhishek.ayn</string>
     <key>CFBundleExecutable</key>
-    <string>Transcript</string>
+    <string>Ayn</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import TranscriptCore
+@testable import AynCore
 
 final class CoherePromptTemplateTests: XCTestCase {
     /// Index in this array is the token id, matching the manifest's `id_to_token`.

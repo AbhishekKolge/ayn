@@ -1,6 +1,6 @@
 import FluidAudio
 import Foundation
-import TranscriptCore
+import AynCore
 
 /// Decodes 16 kHz mono segments into Arabic text with Cohere Transcribe.
 ///

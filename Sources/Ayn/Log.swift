@@ -1,6 +1,6 @@
 import Foundation
 
-/// Appends to `~/Library/Logs/Transcript.log`.
+/// Appends to `~/Library/Logs/Ayn.log`.
 ///
 /// The app is launched from Finder, where stdout and stderr go nowhere, so a
 /// GUI-side failure is otherwise invisible. Every debug flag prints to stderr
@@ -10,10 +10,10 @@ enum Log {
         let directory = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory.appendingPathComponent("Transcript.log")
+        return directory.appendingPathComponent("Ayn.log")
     }()
 
-    private static let queue = DispatchQueue(label: "dev.abhishek.transcript.log")
+    private static let queue = DispatchQueue(label: "dev.abhishek.ayn.log")
 
     static func write(_ message: String) {
         let stamp = ISO8601DateFormatter().string(from: Date())

@@ -1,5 +1,5 @@
 import Foundation
-import TranscriptCore
+import AynCore
 
 /// Segment audio, decode Arabic, translate to English, publish captions.
 ///
@@ -53,9 +53,9 @@ public final class CaptionPipeline {
     /// itself — the models run near continuously while someone is talking. That
     /// is the price of not waiting for the pause, and it is only affordable
     /// because the translator is 2.3 GB rather than 4.9 GB.
-    /// Set `TRANSCRIPT_LIVE_PREVIEW=0` to turn it off without a rebuild — the
+    /// Set `AYN_LIVE_PREVIEW=0` to turn it off without a rebuild — the
     /// cost is continuous, so it is worth being able to judge with and without.
-    public var livePreview = ProcessInfo.processInfo.environment["TRANSCRIPT_LIVE_PREVIEW"] != "0"
+    public var livePreview = ProcessInfo.processInfo.environment["AYN_LIVE_PREVIEW"] != "0"
 
     /// A tick is skipped outright while the previous one is still running,
     /// rather than queued. FluidVoice does the same for the same reason: a

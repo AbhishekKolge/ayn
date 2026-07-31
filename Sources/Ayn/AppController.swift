@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import TranscriptCore
+import AynCore
 
 @MainActor
 public final class AppController: NSObject, NSApplicationDelegate {
