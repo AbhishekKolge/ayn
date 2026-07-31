@@ -93,18 +93,13 @@ public actor Translator {
         }
     }
 
-    public func translate(
-        _ arabic: String,
-        context: [TranslationExchange],
-        arabicOnly: Bool = true
-    ) async throws -> String {
+    public func translate(_ arabic: String, context: [TranslationExchange]) async throws -> String {
         guard let container else { throw TranslatorError.notLoaded }
 
         let messages = TranslationPrompt.messages(
             arabic: arabic,
             context: context,
-            foldSystemIntoFirstUser: foldsSystemPrompt,
-            arabicOnly: arabicOnly
+            foldSystemIntoFirstUser: foldsSystemPrompt
         ).map {
             switch $0.role {
             case .system: return Chat.Message.system($0.content)

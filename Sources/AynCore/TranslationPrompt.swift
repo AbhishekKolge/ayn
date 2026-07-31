@@ -60,45 +60,6 @@ public enum TranslationPrompt {
         rest out.
         """
 
-    /// What the translator replies with in place of a translation when the
-    /// transcript is not Arabic speech.
-    public static let skipSentinel = "<skip>"
-
-    /// `systemPrompt` plus the instruction that produces `skipSentinel`.
-    ///
-    /// A separate constant rather than a clause folded in unconditionally,
-    /// because turning the feature off has to remove the instruction, not merely
-    /// ignore its output: a model still told to emit the sentinel would put the
-    /// literal text on screen as a caption.
-    public static let arabicOnlySystemPrompt = """
-        \(systemPrompt)
-
-        Some transcripts are not Arabic speech at all. Reply with exactly \
-        \(skipSentinel), and nothing else, in these three cases:
-
-        1. The transcript is another language spelled out in Arabic letters. \
-        Read it aloud: if the sounds form English words rather than Arabic \
-        ones, it is English. "هاي هاو آر يو" is the English "hi how are you" \
-        and must be skipped. So must "أوكيه ليتس ستارت" and "ثانك يو سو متش".
-        2. The transcript is written in some other script entirely.
-        3. The transcript is only a non-speech sound — laughter, crying, \
-        coughing, humming.
-
-        Two things are still Arabic and must be translated normally, never \
-        skipped. A sentence that mixes Arabic with whole English words, such as \
-        "يعني the deadline is tomorrow". And a sentence using words Arabic has \
-        borrowed and made its own, such as كمبيوتر, تلفون, or موبايل.
-        """
-
-    /// Whether a translator reply is the sentinel rather than a translation.
-    ///
-    /// Matched on letters alone, so quotes, case and a trailing full stop do not
-    /// smuggle the sentinel onto the screen. The cost is that a one-word
-    /// translation that happens to be "skip" is discarded.
-    public static func isSkip(_ english: String) -> Bool {
-        english.lowercased().filter { $0.isLetter } == "skip"
-    }
-
     /// `foldSystemIntoFirstUser` merges the instructions into the first user
     /// turn instead of emitting a system turn.
     ///
@@ -109,14 +70,11 @@ public enum TranslationPrompt {
     public static func messages(
         arabic: String,
         context: [TranslationExchange],
-        foldSystemIntoFirstUser: Bool = false,
-        arabicOnly: Bool = true
+        foldSystemIntoFirstUser: Bool = false
     ) -> [PromptMessage] {
-        let instructions = arabicOnly ? arabicOnlySystemPrompt : systemPrompt
-
         var messages: [PromptMessage] = []
         if !foldSystemIntoFirstUser {
-            messages.append(PromptMessage(role: .system, content: instructions))
+            messages.append(PromptMessage(role: .system, content: systemPrompt))
         }
 
         var turns: [PromptMessage] = []
@@ -128,7 +86,7 @@ public enum TranslationPrompt {
 
         if foldSystemIntoFirstUser, let first = turns.first {
             turns[0] = PromptMessage(
-                role: .user, content: "\(instructions)\n\n\(first.content)")
+                role: .user, content: "\(systemPrompt)\n\n\(first.content)")
         }
 
         messages.append(contentsOf: turns)

@@ -60,10 +60,10 @@ public final class CaptionPipeline {
     /// Captions Arabic only: English speech and non-speech noises produce no
     /// line at all.
     ///
-    /// Two stages, and this switch has to disable both together — the filter
-    /// before translation, and the prompt clause that produces the sentinel.
-    /// Set `AYN_ARABIC_ONLY=0` to caption everything the decoder returns, which
-    /// is the escape hatch if a 4B model starts skipping real Arabic.
+    /// This works because the decoder is asked which language it heard rather
+    /// than told, so English arrives in Latin script and `ArabicGate` can see
+    /// it. Set `AYN_ARABIC_ONLY=0` to caption everything the decoder returns,
+    /// which then includes English translated as though it were Arabic.
     public var arabicOnly = ProcessInfo.processInfo.environment["AYN_ARABIC_ONLY"] != "0"
 
     /// A tick is skipped outright while the previous one is still running,
@@ -217,12 +217,8 @@ public final class CaptionPipeline {
         // caption is about to suppress.
         if arabicOnly, ArabicGate.verdict(for: arabic) == .drop { return }
 
-        guard
-            let english = try? await translator.translate(
-                arabic, context: [], arabicOnly: arabicOnly),
-            !english.isEmpty
+        guard let english = try? await translator.translate(arabic, context: []), !english.isEmpty
         else { return }
-        if arabicOnly, TranslationPrompt.isSkip(english) { return }
 
         // The utterance may have closed while this was in flight, in which case
         // the settled caption already replaced it and this guess is stale.
@@ -339,8 +335,7 @@ public final class CaptionPipeline {
         let store = self.store
         markActivity()
         let started = Date()
-        var english = try? await translator.translate(
-            arabic, context: history, arabicOnly: arabicOnly)
+        var english = try? await translator.translate(arabic, context: history)
         let translateLine = String(
             format: "translate[%d] %.2fs (%d words)", index,
             Date().timeIntervalSince(started),
@@ -352,21 +347,11 @@ public final class CaptionPipeline {
         if english?.isEmpty ?? true {
             // One retry: a token-cap trip or a transient MLX failure usually
             // succeeds the second time.
-            english = try? await translator.translate(
-                arabic, context: history, arabicOnly: arabicOnly)
+            english = try? await translator.translate(arabic, context: history)
         }
 
         guard let english, !english.isEmpty else {
             await MainActor.run { store.fail(index: index) }
-            return
-        }
-
-        if arabicOnly, TranslationPrompt.isSkip(english) {
-            Log.write("segment[\(index)] skipped, translator judged it not Arabic")
-            // Deliberately not appended to `history`: a skipped segment is not
-            // an exchange, and carrying one forward as context would teach the
-            // model to skip the segments after it.
-            await MainActor.run { store.complete(index: index, text: "") }
             return
         }
 
