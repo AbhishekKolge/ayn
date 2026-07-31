@@ -83,35 +83,30 @@ locally converted MLX model.
 run through FluidAudio's `CohereTranscribeAsrManager`. Arabic is forced by
 substituting the manifest prompt template's language token with `<|ar|>`.
 
-**Translation**: SILMA-9B, an Arabic-specialised gemma2 model, 4-bit, ~4.9 GB.
+**Translation**: `mlx-community/Qwen3-4B-Instruct-2507-4bit`, ~2.3 GB.
 
-It has no published 4-bit MLX build, so it is converted locally. Until you do
-that, the app falls back to `mlx-community/Qwen3-8B-4bit`:
+Chosen for residency, not quality. SILMA-9B is better Arabic and does not fit:
+4.9 GB of weights plus the ASR pushed a 16 GB machine to 7.4 GB of 8 GB swap,
+macOS evicted the weights between utterances, and every caption then paid ~15 s
+to fault them back. A model that stays in memory beats a better one that does
+not. With less running you can point `Translator.defaultModelID` at a locally
+converted SILMA and get the dialect accuracy back.
 
-    python3 -m venv venv && ./venv/bin/pip install mlx-lm
-    ./venv/bin/python -m mlx_lm convert \
-        --hf-path silma-ai/SILMA-9B-Instruct-v1.0 -q --q-bits 4 \
-        --mlx-path ~/Library/Caches/Transcript/SILMA-9B-4bit
+Also rejected: Qwen3 14B (pages badly), the whole Cohere family including Aya
+Expanse (does not load on mlx-swift-lm), and Qwen3-ASR streaming (slower and
+less accurate than Cohere — kept on the `feat/streaming-asr` branch with
+measurements).
 
-That downloads ~18 GB before quantising to ~4.9 GB. If it fails with
-`IncompleteSnapshotError`, the download dropped a small metadata file; fetch the
-named files with `hf_hub_download` and re-run. It quantises *before* hitting
-that error, so the failure arrives after the slow part and looks unrelated.
+**Utterance boundaries**: Silero VAD, via FluidAudio's `VadManager`. Energy
+thresholds were tried three times and abandoned: loudness does not separate
+speech from a busy room, and no constant works across devices.
 
-SILMA was chosen on a dialect benchmark it won outright against Qwen3 8B, most
-decisively on Yemeni: it reads `انتظرك من ساعة` as "I've been waiting for you
-for an hour" where Qwen inverted it into the command "Wait for an hour".
 
-Also tried and rejected: Qwen3 14B pages on a 16 GB machine (first translation
-swung 35–112 s across identical runs); Qwen3 4B mistranslates person; and the
-whole Cohere family fails to load — Aya Expanse's only 4-bit conversion lacks
-LayerNorm biases `mlx-swift-lm` expects, and Command R7B reports
-`Unsupported model type: cohere2`.
+## Logs
 
-Gemma-family models, SILMA included, have no system role in their chat
-template. The instructions are folded into the first user turn for those;
-without that SILMA replies to the Arabic conversationally instead of
-translating it.
+`~/Library/Logs/Transcript.log` records stage timings and capture events. It
+deliberately contains no transcript text: the app exists so that call contents
+stay on the machine, and writing them to a log file quietly undoes that.
 
 ## Tests
 

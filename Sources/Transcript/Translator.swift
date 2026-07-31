@@ -45,13 +45,6 @@ public actor Translator {
     /// open, and a model that has to be paged back in costs ~15 s per caption.
     public static let fallbackModelID = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
 
-    private static var localSILMAPath: String? {
-        let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Transcript/SILMA-9B-4bit", isDirectory: true)
-        let manifest = path.appendingPathComponent("config.json")
-        return FileManager.default.fileExists(atPath: manifest.path) ? path.path : nil
-    }
-
     public enum TranslatorError: LocalizedError {
         case notLoaded
 

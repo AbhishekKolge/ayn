@@ -45,7 +45,6 @@ public final class CaptionPipeline {
     /// models are in fact fine and simply absent. A trivial inference on a
     /// timer is enough to keep the pages hot.
     private var keepWarmTask: Task<Void, Never>?
-    private var previewTask: Task<Void, Never>?
     private let activityLock = NSLock()
     private var lastActivityAt = Date()
 
@@ -152,14 +151,6 @@ public final class CaptionPipeline {
             }
         }
 
-        previewTask = livePreview ? Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard let self, !Task.isCancelled else { return }
-                await self.updatePreview()
-            }
-        } : nil
-
         markActivity()
         keepWarmTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -169,34 +160,6 @@ public final class CaptionPipeline {
                 await self.keepWarm()
             }
         }
-    }
-
-    /// Decodes and translates the sentence in progress, so text appears while
-    /// the speaker is still talking rather than only after they stop.
-    ///
-    /// Runs at low priority and yields to real work: a preview is a guess that
-    /// will be replaced within seconds, so it must never delay the settled
-    /// caption it is standing in for. Nothing here touches `history` either —
-    /// feeding a guess back as translator context would let a misheard fragment
-    /// steer the sentences that follow it.
-    private func updatePreview() async {
-        guard let open = segmenter?.openSegment else { return }
-
-        // Skip while a real utterance is being worked on. Doubling model load
-        // at exactly the busy moment is how preview turns into lag.
-        guard idleSeconds >= 0.3 else { return }
-
-        guard let arabic = try? await transcriber.transcribe(open), !arabic.isEmpty else { return }
-        guard let english = try? await translator.translate(arabic, context: history),
-            !english.isEmpty
-        else { return }
-
-        // The utterance may have closed while this was in flight, in which case
-        // the settled caption already replaced it and this guess is stale.
-        guard segmenter?.openSegment != nil else { return }
-
-        let store = self.store
-        await MainActor.run { store.setPreview(english) }
     }
 
     /// One cheap inference through each model, purely to keep their pages
@@ -229,8 +192,6 @@ public final class CaptionPipeline {
         await audioTask?.value
         audioTask = nil
 
-        previewTask?.cancel()
-        previewTask = nil
         keepWarmTask?.cancel()
         keepWarmTask = nil
 
@@ -262,26 +223,10 @@ public final class CaptionPipeline {
         decodeContinuation?.yield((index, samples))
     }
 
-    /// Live preview doubles model work, which on a machine already paging is
-    /// the difference between captions and a slideshow. Off unless asked for.
-    public var livePreview = false
-
     /// Per-stage timings on stderr. Kept because the two queues can overlap,
     /// which makes wall-clock alone useless for telling a slow stage from a
     /// contended one.
     public var logTimings = false
-
-    /// Loudness of the audio actually handed to the recogniser.
-    ///
-    /// A near-perfect transcript from a file and a garbled one from the same
-    /// audio captured live means the capture path changed the signal, and level
-    /// is the first thing to rule out.
-    private static func levelStats(_ samples: [Float]) -> String {
-        guard !samples.isEmpty else { return "empty" }
-        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
-        let rms = (samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
-        return String(format: "peak=%.4f rms=%.4f", peak, rms)
-    }
 
     private func decode(index: Int, samples: [Float]) async {
         let store = self.store
@@ -294,12 +239,6 @@ public final class CaptionPipeline {
                 Date().timeIntervalSince(started),
                 Double(samples.count) / Double(AudioSegmenter.sampleRate))
             Log.write(decodeLine)
-            // The Arabic alongside the English, so a bad caption can be blamed
-            // on the right stage. Without it "60% accurate" could equally be a
-            // misheard word or a mistranslated one, and those need opposite
-            // fixes.
-            Log.write("  ar[\(index)]: \(arabic)")
-            Log.write("  level[\(index)]: \(Self.levelStats(samples))")
             if logTimings {
                 FileHandle.standardError.write("  \(decodeLine)\n".data(using: .utf8)!)
             }
@@ -345,7 +284,6 @@ public final class CaptionPipeline {
             history.removeFirst(history.count - TranslationPrompt.contextWindow)
         }
 
-        Log.write("  en[\(index)]: \(english)")
         markActivity()
         await MainActor.run { store.complete(index: index, text: english) }
         onCaption?(index, english)

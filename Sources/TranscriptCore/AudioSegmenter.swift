@@ -73,21 +73,6 @@ public final class AudioSegmenter {
         self.onSegment = onSegment
     }
 
-    /// The audio accumulated since the last cut, for live preview.
-    ///
-    /// Preview decodes this while the speaker is still going, so text appears
-    /// before the pause that ends the utterance. Returns nil until there is
-    /// enough speech to be worth decoding — a preview of a throat-clear is
-    /// noise on screen and a wasted inference.
-    public var openSegment: [Float]? {
-        guard speechSamples >= Self.previewMinSpeechSamples else { return nil }
-        return segment + pending
-    }
-
-    /// Preview needs less speech than a close does, so the first words of a
-    /// sentence show up rather than waiting for the whole clause.
-    private static let previewMinSpeechSamples = sampleRate * 3 / 10
-
     public func append(_ samples: [Float]) {
         pending.append(contentsOf: samples)
 

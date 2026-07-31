@@ -48,8 +48,6 @@ public actor SpeechDetector {
     }
 
     /// Feeds audio and reports whether an utterance ended inside it.
-    private var chunksSeen = 0
-    private var lastProbability: Float = 0
 
     public func process(_ samples: [Float]) async -> Bool {
         guard let manager, var state else {
@@ -70,15 +68,7 @@ public actor SpeechDetector {
             else { continue }
 
             state = result.state
-            lastProbability = result.probability
-            chunksSeen += 1
-            // Every ~8s of audio, so the log shows whether the detector is
-            // seeing speech at all rather than only when it fires.
-            if chunksSeen % 32 == 0 {
-                Log.write(String(format: "VAD: p=%.2f after %d chunks", result.probability, chunksSeen))
-            }
             if result.event?.isEnd == true {
-                Log.write("VAD: utterance end")
                 endedUtterance = true
             }
         }
