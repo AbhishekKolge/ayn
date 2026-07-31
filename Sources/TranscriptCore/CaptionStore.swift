@@ -14,10 +14,28 @@ public final class CaptionStore {
     public private(set) var lines: [String] = []
     public private(set) var isSegmentInFlight = false
 
+    /// Provisional text for the sentence still being spoken.
+    ///
+    /// Shown below the settled lines and replaced as more audio arrives, then
+    /// cleared when the real caption for that utterance lands. It is guesswork
+    /// by construction — the speaker has not finished — so it is never written
+    /// into `lines`, where it would scroll a finished caption off screen.
+    public private(set) var preview: String?
+
     private var lastAcceptedIndex = -1
     private var outstanding = Set<Int>()
 
     public init() {}
+
+    /// Sets the provisional text for the sentence in progress.
+    public func setPreview(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        preview = trimmed.isEmpty ? nil : trimmed
+    }
+
+    public func clearPreview() {
+        preview = nil
+    }
 
     public func beginSegment(index: Int) {
         outstanding.insert(index)
@@ -33,6 +51,10 @@ public final class CaptionStore {
 
         // A blank decode still advances ordering — it happened, it just has
         // nothing to show. Appending it would push a real caption off screen.
+        // The settled caption supersedes whatever the preview guessed for this
+        // utterance, so it goes regardless of whether there is text to show.
+        preview = nil
+
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
 
@@ -42,12 +64,14 @@ public final class CaptionStore {
 
     public func fail(index: Int) {
         finish(index: index)
+        preview = nil
         guard index > lastAcceptedIndex else { return }
         lastAcceptedIndex = index
         append("⚠")
     }
 
     public func clear() {
+        preview = nil
         lines.removeAll()
         outstanding.removeAll()
         isSegmentInFlight = false

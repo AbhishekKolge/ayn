@@ -91,7 +91,17 @@ public struct HUDView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if store.isSegmentInFlight {
+            if let preview = store.preview {
+                // Dimmed and italic: this is what the speaker is saying now, and
+                // it will be rewritten when they finish. Styling it like a
+                // settled caption would make every correction look like a bug.
+                Text(preview)
+                    .font(.system(size: 15))
+                    .italic()
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if store.isSegmentInFlight {
                 // Without this a two-second gap is indistinguishable from a
                 // broken app.
                 Text("…")

@@ -25,6 +25,31 @@ public final class CaptionPipeline {
     /// prompt builder takes the whole array and slices it itself.
     private var history: [TranslationExchange] = []
 
+    /// Keeps the weights resident between utterances.
+    ///
+    /// Idle for half a minute and macOS compresses several GB of model out of
+    /// memory; the next utterance then pays to fault it all back. Measured on a
+    /// live call that is a 14 s decode and a 17-30 s translation, recurring
+    /// after every quiet stretch — which reads as "the app is slow" when the
+    /// models are in fact fine and simply absent. A trivial inference on a
+    /// timer is enough to keep the pages hot.
+    private var keepWarmTask: Task<Void, Never>?
+    private var previewTask: Task<Void, Never>?
+    private let activityLock = NSLock()
+    private var lastActivityAt = Date()
+
+    private func markActivity() {
+        activityLock.lock()
+        lastActivityAt = Date()
+        activityLock.unlock()
+    }
+
+    private var idleSeconds: TimeInterval {
+        activityLock.lock()
+        defer { activityLock.unlock() }
+        return Date().timeIntervalSince(lastActivityAt)
+    }
+
     public init(transcriber: ArabicTranscriber, translator: Translator, store: CaptionStore) {
         self.transcriber = transcriber
         self.translator = translator
@@ -96,6 +121,69 @@ public final class CaptionPipeline {
                 await self?.translate(index: index, arabic: arabic)
             }
         }
+
+        previewTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !Task.isCancelled else { return }
+                await self.updatePreview()
+            }
+        }
+
+        markActivity()
+        keepWarmTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard self.idleSeconds >= 5 else { continue }
+                await self.keepWarm()
+            }
+        }
+    }
+
+    /// Decodes and translates the sentence in progress, so text appears while
+    /// the speaker is still talking rather than only after they stop.
+    ///
+    /// Runs at low priority and yields to real work: a preview is a guess that
+    /// will be replaced within seconds, so it must never delay the settled
+    /// caption it is standing in for. Nothing here touches `history` either —
+    /// feeding a guess back as translator context would let a misheard fragment
+    /// steer the sentences that follow it.
+    private func updatePreview() async {
+        guard let open = segmenter?.openSegment else { return }
+
+        // Skip while a real utterance is being worked on. Doubling model load
+        // at exactly the busy moment is how preview turns into lag.
+        guard idleSeconds >= 0.3 else { return }
+
+        guard let arabic = try? await transcriber.transcribe(open), !arabic.isEmpty else { return }
+        guard let english = try? await translator.translate(arabic, context: history),
+            !english.isEmpty
+        else { return }
+
+        // The utterance may have closed while this was in flight, in which case
+        // the settled caption already replaced it and this guess is stale.
+        guard segmenter?.openSegment != nil else { return }
+
+        let store = self.store
+        await MainActor.run { store.setPreview(english) }
+    }
+
+    /// One cheap inference through each model, purely to keep their pages
+    /// resident. Deliberately tiny: a quarter second of silence and two words.
+    private func keepWarm() async {
+        let started = Date()
+        _ = try? await transcriber.transcribe(
+            [Float](repeating: 0, count: AudioSegmenter.sampleRate / 4))
+        _ = try? await translator.translate("نعم", context: [])
+        markActivity()
+
+        let elapsed = Date().timeIntervalSince(started)
+        // Only worth a line when it was expensive — that is the paging this
+        // exists to prevent, and seeing it means the interval is too long.
+        if elapsed > 2 {
+            Log.write(String(format: "keep-warm %.2fs (weights had been evicted)", elapsed))
+        }
     }
 
     public func append(_ samples: [Float]) {
@@ -104,6 +192,11 @@ public final class CaptionPipeline {
 
     /// Closes both queues and waits for every in-flight segment to land.
     public func finish() async {
+        previewTask?.cancel()
+        previewTask = nil
+        keepWarmTask?.cancel()
+        keepWarmTask = nil
+
         segmenter?.flush()
         segmenter = nil
 
@@ -139,6 +232,7 @@ public final class CaptionPipeline {
 
     private func decode(index: Int, samples: [Float]) async {
         let store = self.store
+        markActivity()
         let started = Date()
         do {
             let arabic = try await transcriber.transcribe(samples)
@@ -165,6 +259,7 @@ public final class CaptionPipeline {
 
     private func translate(index: Int, arabic: String) async {
         let store = self.store
+        markActivity()
         let started = Date()
         var english = try? await translator.translate(arabic, context: history)
         let translateLine = String(
@@ -191,6 +286,7 @@ public final class CaptionPipeline {
             history.removeFirst(history.count - TranslationPrompt.contextWindow)
         }
 
+        markActivity()
         await MainActor.run { store.complete(index: index, text: english) }
         onCaption?(index, english)
     }
