@@ -57,6 +57,15 @@ public final class CaptionPipeline {
     /// cost is continuous, so it is worth being able to judge with and without.
     public var livePreview = ProcessInfo.processInfo.environment["AYN_LIVE_PREVIEW"] != "0"
 
+    /// Captions Arabic only: English speech and non-speech noises produce no
+    /// line at all.
+    ///
+    /// Two stages, and this switch has to disable both together — the filter
+    /// before translation, and the prompt clause that produces the sentinel.
+    /// Set `AYN_ARABIC_ONLY=0` to caption everything the decoder returns, which
+    /// is the escape hatch if a 4B model starts skipping real Arabic.
+    public var arabicOnly = ProcessInfo.processInfo.environment["AYN_ARABIC_ONLY"] != "0"
+
     /// A tick is skipped outright while the previous one is still running,
     /// rather than queued. FluidVoice does the same for the same reason: a
     /// preview that arrives after the caption it was guessing at is worse than
@@ -204,8 +213,16 @@ public final class CaptionPipeline {
         defer { previewInFlight = false }
 
         guard let arabic = try? await transcriber.transcribe(open), !arabic.isEmpty else { return }
-        guard let english = try? await translator.translate(arabic, context: []), !english.isEmpty
+        // Without this the provisional line shows the English the settled
+        // caption is about to suppress.
+        if arabicOnly, ArabicGate.verdict(for: arabic) == .drop { return }
+
+        guard
+            let english = try? await translator.translate(
+                arabic, context: [], arabicOnly: arabicOnly),
+            !english.isEmpty
         else { return }
+        if arabicOnly, TranslationPrompt.isSkip(english) { return }
 
         // The utterance may have closed while this was in flight, in which case
         // the settled caption already replaced it and this guess is stale.
@@ -299,8 +316,15 @@ public final class CaptionPipeline {
                 FileHandle.standardError.write("  \(decodeLine)\n".data(using: .utf8)!)
             }
             // A blank decode still has to reach the store so ordering advances
-            // and the in-flight marker clears.
-            guard !arabic.isEmpty else {
+            // and the in-flight marker clears. A filtered one is the same case:
+            // it happened, and it has nothing worth showing.
+            let filtered = arabicOnly && ArabicGate.verdict(for: arabic) == .drop
+            guard !arabic.isEmpty, !filtered else {
+                if filtered {
+                    // The reason, never the text: this log exists alongside a
+                    // promise that transcripts stay off disk.
+                    Log.write("segment[\(index)] dropped, not Arabic speech")
+                }
                 await MainActor.run { store.complete(index: index, text: "") }
                 return
             }
@@ -315,7 +339,8 @@ public final class CaptionPipeline {
         let store = self.store
         markActivity()
         let started = Date()
-        var english = try? await translator.translate(arabic, context: history)
+        var english = try? await translator.translate(
+            arabic, context: history, arabicOnly: arabicOnly)
         let translateLine = String(
             format: "translate[%d] %.2fs (%d words)", index,
             Date().timeIntervalSince(started),
@@ -327,11 +352,21 @@ public final class CaptionPipeline {
         if english?.isEmpty ?? true {
             // One retry: a token-cap trip or a transient MLX failure usually
             // succeeds the second time.
-            english = try? await translator.translate(arabic, context: history)
+            english = try? await translator.translate(
+                arabic, context: history, arabicOnly: arabicOnly)
         }
 
         guard let english, !english.isEmpty else {
             await MainActor.run { store.fail(index: index) }
+            return
+        }
+
+        if arabicOnly, TranslationPrompt.isSkip(english) {
+            Log.write("segment[\(index)] skipped, translator judged it not Arabic")
+            // Deliberately not appended to `history`: a skipped segment is not
+            // an exchange, and carrying one forward as context would teach the
+            // model to skip the segments after it.
+            await MainActor.run { store.complete(index: index, text: "") }
             return
         }
 
