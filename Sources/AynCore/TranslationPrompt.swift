@@ -73,14 +73,21 @@ public enum TranslationPrompt {
     public static let arabicOnlySystemPrompt = """
         \(systemPrompt)
 
-        Some transcripts are not Arabic speech at all. If the transcript is in \
-        another language — including English written in Arabic letters — or is \
-        only a non-speech sound such as laughter, crying, coughing, or humming, \
-        reply with exactly \(skipSentinel) and nothing else. Do not translate \
-        it and do not explain it.
+        Some transcripts are not Arabic speech at all. Reply with exactly \
+        \(skipSentinel), and nothing else, in these three cases:
 
-        A sentence that mixes Arabic with some English words is still Arabic. \
-        Translate it normally.
+        1. The transcript is another language spelled out in Arabic letters. \
+        Read it aloud: if the sounds form English words rather than Arabic \
+        ones, it is English. "هاي هاو آر يو" is the English "hi how are you" \
+        and must be skipped. So must "أوكيه ليتس ستارت" and "ثانك يو سو متش".
+        2. The transcript is written in some other script entirely.
+        3. The transcript is only a non-speech sound — laughter, crying, \
+        coughing, humming.
+
+        Two things are still Arabic and must be translated normally, never \
+        skipped. A sentence that mixes Arabic with whole English words, such as \
+        "يعني the deadline is tomorrow". And a sentence using words Arabic has \
+        borrowed and made its own, such as كمبيوتر, تلفون, or موبايل.
         """
 
     /// Whether a translator reply is the sentinel rather than a translation.
