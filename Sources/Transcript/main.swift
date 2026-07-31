@@ -12,12 +12,39 @@ import TranscriptCore
 /// the window draws and buttons respond, while model loading silently never
 /// starts and the status dot sits on its initial value.
 func runBlocking(_ body: @escaping @Sendable () async -> Void) {
-    let semaphore = DispatchSemaphore(value: 0)
+    /// Set from the task, read from the run loop, so it needs a lock.
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+
+        var isSet: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+
+        func set() {
+            lock.lock()
+            value = true
+            lock.unlock()
+        }
+    }
+
+    let done = Flag()
     Task.detached {
         await body()
-        semaphore.signal()
+        done.set()
     }
-    semaphore.wait()
+
+    // Pumping the run loop rather than blocking on a semaphore. The work below
+    // touches `CaptionStore`, which is @MainActor, so it has to run on the main
+    // thread — and a semaphore wait here owns that thread and deadlocks against
+    // the very hop it is waiting for. That deadlock is silent: no output, no
+    // CPU, just a process that sits there. Running the loop keeps the main
+    // queue draining, which is what lets those hops complete.
+    while !done.isSet {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+    }
 }
 
 func fail(_ message: String) -> Never {
