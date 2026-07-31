@@ -4,3 +4,7 @@ DerivedData/
 *.xcuserstate
 dist/
 fixtures/
+.DS_Store
+*.profraw
+docs/
+.claude/
