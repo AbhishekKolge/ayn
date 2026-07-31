@@ -1,0 +1,101 @@
+import Foundation
+
+/// One previously translated segment, carried forward as rolling context.
+public struct TranslationExchange: Equatable, Sendable {
+    public let arabic: String
+    public let english: String
+
+    public init(arabic: String, english: String) {
+        self.arabic = arabic
+        self.english = english
+    }
+}
+
+/// A chat turn, in a form this target can express without importing MLX.
+///
+/// `Translator` maps these onto `MLXLMCommon.Chat.Message`. Keeping the core
+/// representation separate is what lets the prompt logic be tested without
+/// pulling several hundred MB of model runtime into the test target.
+public struct PromptMessage: Equatable, Sendable {
+    public enum Role: String, Sendable {
+        case system
+        case user
+        case assistant
+    }
+
+    public let role: Role
+    public let content: String
+
+    public init(role: Role, content: String) {
+        self.role = role
+        self.content = content
+    }
+}
+
+/// Builds the chat messages and token budget for one translation.
+///
+/// Pure by design: this is the part of the translator worth testing, and
+/// testing it must not require loading several GB of weights.
+public enum TranslationPrompt {
+    /// How many previous exchanges are replayed as context.
+    public static let contextWindow = 2
+
+    /// Shortest output worth allowing, so a one-word utterance is never clipped.
+    private static let minTokens = 32
+    /// Hard ceiling. A small model fed ASR noise can loop; an uncapped
+    /// generation would stall every caption queued behind it.
+    private static let maxTokensCeiling = 512
+    /// English output runs longer than Arabic source in tokens, so budget above 1:1.
+    private static let expansionFactor = 2.5
+
+    public static let systemPrompt = """
+        You translate Arabic speech transcripts into English.
+
+        The Arabic may be Modern Standard or any dialect, including Egyptian, \
+        Gulf, Levantine, and Yemeni. Translate the meaning, not the words.
+
+        Output only the English translation. Do not transliterate. Do not add \
+        notes, explanations, or quotation marks. Do not comment on the source. \
+        If a fragment is unintelligible, translate what you can and leave the \
+        rest out.
+        """
+
+    /// `foldSystemIntoFirstUser` merges the instructions into the first user
+    /// turn instead of emitting a system turn.
+    ///
+    /// Gemma-family chat templates have no system role. Sending one gets it
+    /// silently dropped, and the model then reads the Arabic as conversation
+    /// rather than as something to translate — SILMA-9B answered every test
+    /// sentence in Arabic instead of translating it.
+    public static func messages(
+        arabic: String,
+        context: [TranslationExchange],
+        foldSystemIntoFirstUser: Bool = false
+    ) -> [PromptMessage] {
+        var messages: [PromptMessage] = []
+        if !foldSystemIntoFirstUser {
+            messages.append(PromptMessage(role: .system, content: systemPrompt))
+        }
+
+        var turns: [PromptMessage] = []
+        for exchange in context.suffix(contextWindow) {
+            turns.append(PromptMessage(role: .user, content: exchange.arabic))
+            turns.append(PromptMessage(role: .assistant, content: exchange.english))
+        }
+        turns.append(PromptMessage(role: .user, content: arabic))
+
+        if foldSystemIntoFirstUser, let first = turns.first {
+            turns[0] = PromptMessage(
+                role: .user, content: "\(systemPrompt)\n\n\(first.content)")
+        }
+
+        messages.append(contentsOf: turns)
+        return messages
+    }
+
+    public static func maxTokens(forArabic arabic: String) -> Int {
+        let words = arabic.split(whereSeparator: { $0.isWhitespace }).count
+        let scaled = Int((Double(words) * expansionFactor).rounded())
+        return min(max(scaled, minTokens), maxTokensCeiling)
+    }
+}
