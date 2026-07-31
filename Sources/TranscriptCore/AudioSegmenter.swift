@@ -9,14 +9,24 @@ import Foundation
 public final class AudioSegmenter {
     public static let sampleRate = 16_000
 
-    /// Frames quieter than this count as silence.
+    /// Absolute floor, below which audio is silence whatever the surroundings.
     ///
-    /// 0.04, matching the value FluidVoice arrived at for the same job. The
-    /// original 0.005 was tuned against synthesised audio and is far below the
-    /// noise floor of a real system-audio stream, so silence was never detected
-    /// at all: every segment ran to the hard cap instead of closing on a pause,
-    /// which put captions ~20s behind the speaker.
-    private static let silenceThreshold: Float = 0.04
+    /// Any fixed threshold is wrong somewhere. 0.005 was below the noise floor
+    /// of real system audio, so silence was never detected and every segment ran
+    /// to the cap — captions ~20s late. 0.04 was still too low for captured
+    /// output: measured live, every segment kept hitting the cap. The floor is
+    /// now only a backstop; the working threshold tracks the room.
+    private static let absoluteSilenceThreshold: Float = 0.01
+
+    /// Silence is judged relative to the quietest recent audio, not an absolute
+    /// level, because "quiet" depends on the call, the app, and the output
+    /// device. A pause is when the signal returns to near whatever the floor
+    /// currently is.
+    private static let silenceMultiplier: Float = 2.5
+    /// How fast the floor may climb, per 100 ms frame. Deliberately tiny:
+    /// sustained speech must not drag the floor up to its own level, or speech
+    /// starts reading as silence and nothing ever closes.
+    private static let noiseFloorRise: Float = 0.001
     /// Loudness is evaluated over 100 ms frames.
     private static let frameSamples = sampleRate / 10
     /// A segment needs this much speech before trailing silence may close it.
@@ -39,12 +49,24 @@ public final class AudioSegmenter {
     private var speechSamples = 0
     private var silenceRun = 0
 
+    /// Running estimate of the background level.
+    private var noiseFloor: Float = AudioSegmenter.absoluteSilenceThreshold
+
     private let onSegment: ([Float]) -> Void
+
+    /// When true, loudness never closes a segment — only `cut()` and the cap do.
+    ///
+    /// Live audio uses this with a trained VAD driving `cut()`. Energy-based
+    /// closing is kept for the file paths, where it is well behaved and covered
+    /// by tests, but it does not survive contact with real captured audio.
+    private let externalCuts: Bool
 
     public init(
         maxSegmentSamples: Int = AudioSegmenter.sampleRate * 15,
+        externalCuts: Bool = false,
         onSegment: @escaping ([Float]) -> Void
     ) {
+        self.externalCuts = externalCuts
         // Audio arrives a whole frame at a time, so a cap below one frame could
         // never be reached and the segment would grow without bound.
         self.maxSegmentSamples = max(maxSegmentSamples, Self.frameSamples)
@@ -76,6 +98,20 @@ public final class AudioSegmenter {
         }
     }
 
+    /// Closes the current segment now, for a caller that detects utterance
+    /// boundaries itself. Emits nothing if there is not enough audio to be
+    /// worth decoding.
+    public func cut() {
+        segment.append(contentsOf: pending)
+        pending.removeAll()
+
+        if segment.count >= Self.frameSamples {
+            emit()
+        } else {
+            reset()
+        }
+    }
+
     /// Closes any open segment. Called when a recording stops.
     public func flush() {
         segment.append(contentsOf: pending)
@@ -88,10 +124,25 @@ public final class AudioSegmenter {
         }
     }
 
+    /// The level below which a frame counts as silence right now.
+    private var silenceThreshold: Float {
+        max(Self.absoluteSilenceThreshold, noiseFloor * Self.silenceMultiplier)
+    }
+
     private func consume(_ frame: [Float]) {
         segment.append(contentsOf: frame)
 
-        if rms(frame) < Self.silenceThreshold {
+        let level = rms(frame)
+        // Down instantly, up by a trickle. Quiet is evidence about the
+        // background and can be trusted at once; loud is probably speech, and
+        // letting it raise the floor would defeat the detector.
+        if level < noiseFloor {
+            noiseFloor = level
+        } else {
+            noiseFloor += (level - noiseFloor) * Self.noiseFloorRise
+        }
+
+        if level < silenceThreshold {
             silenceRun += frame.count
         } else {
             silenceRun = 0
@@ -99,7 +150,8 @@ public final class AudioSegmenter {
         }
 
         let closedBySilence =
-            speechSamples >= Self.minSpeechSamples
+            !externalCuts
+            && speechSamples >= Self.minSpeechSamples
             && silenceRun >= Self.trailingSilenceSamples
         let closedByCap = segment.count >= maxSegmentSamples
 

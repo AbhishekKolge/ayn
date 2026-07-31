@@ -33,11 +33,17 @@ public actor Translator {
     /// Also considered: 14B Qwen pages on a 16 GB machine (first translation
     /// swung 35–112 s across identical runs), 4B mistranslates person, and the
     /// entire Cohere family — Aya Expanse, Command R7B — fails to load.
-    public static let defaultModelID = localSILMAPath ?? fallbackModelID
+    /// SILMA-9B is better Arabic but does not fit. Measured on this machine
+    /// with a browser and an editor open: 4.9 GB of weights plus the ASR pushed
+    /// swap to 7.4 GB of 8 GB and free memory to 25%, so macOS evicted the
+    /// weights between utterances and every caption paid ~15 s to fault them
+    /// back. A model that stays resident beats a better model that does not.
+    public static let defaultModelID = fallbackModelID
 
-    /// Used when SILMA has not been converted on this machine. SILMA has no
-    /// published 4-bit MLX build, so a fresh checkout cannot download it.
-    public static let fallbackModelID = "mlx-community/Qwen3-8B-4bit"
+    /// 4B at ~2.3 GB, chosen for residency rather than quality. 8B is 4.7 GB and
+    /// SILMA 4.9 GB; neither stays in memory on a 16 GB machine with a browser
+    /// open, and a model that has to be paged back in costs ~15 s per caption.
+    public static let fallbackModelID = "mlx-community/Qwen3-4B-Instruct-2507-4bit"
 
     private static var localSILMAPath: String? {
         let path = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

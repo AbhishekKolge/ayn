@@ -17,10 +17,12 @@ public enum CaptureEvent: Equatable, Sendable {
 /// A 2x2 video stream is configured because `SCStream` requires a display
 /// filter; the frames are never read.
 public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutput {
-    /// No audio within this window means the stream never really started.
-    private static let startTimeout: TimeInterval = 0.5
     /// Gap between buffers that counts as the stream having died silently.
-    private static let starvationTimeout: TimeInterval = 3.0
+    ///
+    /// Generous, because silence still delivers buffers but a paused video plus
+    /// a quiet room can be sparse, and restarting a healthy stream is worse
+    /// than waiting a little longer to notice a dead one.
+    private static let starvationTimeout: TimeInterval = 15.0
 
     private let onSamples: ([Float]) -> Void
     private let onEvent: (CaptureEvent) -> Void
@@ -38,7 +40,6 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     /// source on a private queue has no such dependency and behaves the same
     /// under `NSApplication.run`.
     private let timerQueue = DispatchQueue(label: "dev.abhishek.transcript.capture-timers")
-    private var startTimer: DispatchSourceTimer?
     private var starvationTimer: DispatchSourceTimer?
 
     public init(
@@ -81,28 +82,9 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             Task { await self.beginCapture(with: filter) }
         }
 
-        // If no audio arrives promptly the stream never really started, and the
-        // caller would otherwise wait forever.
-        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.schedule(deadline: .now() + Self.startTimeout)
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.startTimer = nil
-            if self.sawFirstBuffer {
-                self.onEvent(.started)
-                self.beginStarvationWatch()
-            } else {
-                self.stop()
-                self.onEvent(.streamFailed)
-            }
-        }
-        startTimer = timer
-        timer.resume()
     }
 
     public func stop() {
-        startTimer?.cancel()
-        startTimer = nil
         starvationTimer?.cancel()
         starvationTimer = nil
         stream?.stopCapture()
@@ -125,6 +107,14 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             try await stream.startCapture()
             self.stream = stream
             Log.write("SCStream startCapture returned")
+
+            // Started is started. Waiting to see a buffer first treats a quiet
+            // moment as a failure, and a quiet moment is exactly when someone
+            // presses Listen — before the other person has started talking.
+            // Real failures arrive through `didStopWithError`, and a stream
+            // that dies mid-call is caught by the starvation watch.
+            onEvent(.started)
+            beginStarvationWatch()
         } catch {
             Log.write("SCStream startCapture threw: \(error.localizedDescription)")
             stop()

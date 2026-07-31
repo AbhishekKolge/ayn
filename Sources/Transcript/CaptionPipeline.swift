@@ -9,6 +9,7 @@ public final class CaptionPipeline {
     /// Called for every finished caption, for the headless `--file` path.
     public var onCaption: ((Int, String) -> Void)?
 
+    private let detector = SpeechDetector()
     private let transcriber: ArabicTranscriber
     private let translator: Translator
     private let store: CaptionStore
@@ -64,6 +65,9 @@ public final class CaptionPipeline {
     /// against 1.3 s and 0.4 s warm. Without this the first caption of a call
     /// arrives about a minute late, which is the caption you most need.
     public func prepare(progress: @escaping @Sendable (String, Double) -> Void) async throws {
+        progress("voice detector", 0)
+        try await detector.load { _ in }
+
         try await transcriber.load { progress("speech model", $0) }
         progress("warming speech model", 0)
         // Four seconds, not one: the decoder's cost tracks the chunk shape it is
@@ -102,7 +106,11 @@ public final class CaptionPipeline {
         // The cap comes from the model manifest, which `prepare` has already
         // loaded. Reading it is an actor hop, which is why `begin` is async.
         let cap = await transcriber.maxSegmentSamples
-        segmenter = AudioSegmenter(maxSegmentSamples: cap) { [weak self] samples in
+        await detector.reset()
+        // The VAD decides where utterances end; the segmenter only buffers and
+        // enforces the cap.
+        segmenter = AudioSegmenter(maxSegmentSamples: cap, externalCuts: true) {
+            [weak self] samples in
             self?.enqueueDecode(samples)
         }
 
@@ -122,20 +130,20 @@ public final class CaptionPipeline {
             }
         }
 
-        previewTask = Task { [weak self] in
+        previewTask = livePreview ? Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 guard let self, !Task.isCancelled else { return }
                 await self.updatePreview()
             }
-        }
+        } : nil
 
         markActivity()
         keepWarmTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self, !Task.isCancelled else { return }
-                guard self.idleSeconds >= 5 else { continue }
+                guard self.idleSeconds >= 20 else { continue }
                 await self.keepWarm()
             }
         }
@@ -188,6 +196,12 @@ public final class CaptionPipeline {
 
     public func append(_ samples: [Float]) {
         segmenter?.append(samples)
+        Task { [weak self] in
+            guard let self else { return }
+            if await self.detector.process(samples) {
+                self.segmenter?.cut()
+            }
+        }
     }
 
     /// Closes both queues and waits for every in-flight segment to land.
@@ -224,6 +238,10 @@ public final class CaptionPipeline {
         Task { @MainActor in store.beginSegment(index: index) }
         decodeContinuation?.yield((index, samples))
     }
+
+    /// Live preview doubles model work, which on a machine already paging is
+    /// the difference between captions and a slideshow. Off unless asked for.
+    public var livePreview = false
 
     /// Per-stage timings on stderr. Kept because the two queues can overlap,
     /// which makes wall-clock alone useless for telling a slow stage from a
