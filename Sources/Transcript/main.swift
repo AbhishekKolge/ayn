@@ -2,19 +2,60 @@ import AppKit
 import Foundation
 import TranscriptCore
 
+/// Runs an async body to completion from synchronous code.
+///
+/// This file must stay free of top-level `await`. A single one turns the whole
+/// file into one async task, and `NSApplication.run()` called from inside that
+/// task occupies the MainActor executor forever: every `Task { @MainActor }`
+/// the app enqueues afterwards is never scheduled. The symptom is nasty because
+/// it looks like the app works — AppKit's event loop still delivers clicks, so
+/// the window draws and buttons respond, while model loading silently never
+/// starts and the status dot sits on its initial value.
+func runBlocking(_ body: @escaping @Sendable () async -> Void) {
+    let semaphore = DispatchSemaphore(value: 0)
+    Task.detached {
+        await body()
+        semaphore.signal()
+    }
+    semaphore.wait()
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write("error: \(message)\n".data(using: .utf8)!)
+    exit(1)
+}
+
+func note(_ message: String) {
+    FileHandle.standardError.write("\(message)\n".data(using: .utf8)!)
+}
 
 // Debug entry points, kept for the life of the project: every layer above the
 // segmenter needs either permissions or gigabytes of weights to reach, so
 // without these the only way to test a change is a live call.
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+// MARK: - App
+
+if arguments.isEmpty {
+    // Top-level code runs on the main thread, so AppKit owns it directly and
+    // the MainActor executor stays free for the app's own tasks.
+    let application = NSApplication.shared
+    let controller = MainActor.assumeIsolated { AppController() }
+    application.delegate = controller
+    application.setActivationPolicy(.accessory)
+    application.run()
+    exit(0)
+}
+
+// MARK: - HUD preview
+
 if arguments.first == "--hud-preview" {
     // Exercises the window with fake captions, so layout and fullscreen
     // behaviour can be checked without models or permissions.
-    await MainActor.run {
-        let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
+    let application = NSApplication.shared
+    application.setActivationPolicy(.accessory)
 
+    MainActor.assumeIsolated {
         let store = CaptionStore()
         let status = HUDStatus()
         status.phase = .listening
@@ -26,34 +67,40 @@ if arguments.first == "--hud-preview" {
         store.complete(index: 1, text: "The meeting was moved to four o'clock.")
         store.complete(index: 2, text: "He said he would drop by after lunch.")
         store.beginSegment(index: 3)
-
-        application.run()
     }
+
+    application.run()
+    exit(0)
 }
+
+// MARK: - Model fetch
 
 if arguments.first == "--fetch-asr" {
-    do {
-        let directory = try await CohereArtifacts.ensurePresent { fraction in
-            FileHandle.standardError.write("download \(Int(fraction * 100))%\n".data(using: .utf8)!)
-        }
-        let manifest = try CohereArtifacts.loadManifest(at: directory)
-        let raw = try CohereArtifacts.rawManifest(at: directory)
-        let ids = CoherePromptTemplate.promptIDs(
-            template: raw.promptIDs, idToToken: raw.idToToken)
+    runBlocking {
+        do {
+            let directory = try await CohereArtifacts.ensurePresent { fraction in
+                note("download \(Int(fraction * 100))%")
+            }
+            let manifest = try CohereArtifacts.loadManifest(at: directory)
+            let raw = try CohereArtifacts.rawManifest(at: directory)
+            let ids = CoherePromptTemplate.promptIDs(
+                template: raw.promptIDs, idToToken: raw.idToToken)
 
-        print("directory: \(directory.path)")
-        print("model: \(manifest.modelID)")
-        print("window: \(manifest.maxAudioSamples) samples (\(manifest.maxAudioSeconds)s)")
-        print("prompt ids: \(raw.promptIDs) -> arabic: \(ids)")
-        exit(0)
-    } catch {
-        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
-        exit(1)
+            print("directory: \(directory.path)")
+            print("model: \(manifest.modelID)")
+            print("window: \(manifest.maxAudioSamples) samples (\(manifest.maxAudioSeconds)s)")
+            print("prompt ids: \(raw.promptIDs) -> arabic: \(ids)")
+        } catch {
+            fail(error.localizedDescription)
+        }
     }
+    exit(0)
 }
 
+// MARK: - Live capture, no window
+
 if arguments.first == "--listen" {
-    let store = await CaptionStore()
+    let store = MainActor.assumeIsolated { CaptionStore() }
     let pipeline = CaptionPipeline(
         transcriber: ArabicTranscriber(),
         translator: Translator(),
@@ -64,22 +111,21 @@ if arguments.first == "--listen" {
         print("[\(index)] \(english)")
     }
 
-    do {
-        try await pipeline.prepare { stage, fraction in
-            FileHandle.standardError.write(
-                "\(stage) \(Int(fraction * 100))%\n".data(using: .utf8)!)
+    runBlocking {
+        do {
+            try await pipeline.prepare { stage, fraction in
+                note("\(stage) \(Int(fraction * 100))%")
+            }
+        } catch {
+            fail(error.localizedDescription)
         }
-    } catch {
-        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
-        exit(1)
+        await pipeline.begin()
     }
-
-    await pipeline.begin()
 
     let capture = SystemAudioCapture(
         onSamples: { pipeline.append($0) },
         onEvent: { event in
-            FileHandle.standardError.write("capture: \(event)\n".data(using: .utf8)!)
+            note("capture: \(event)")
             if event == .permissionDenied || event == .noDisplay || event == .streamFailed {
                 exit(1)
             }
@@ -87,129 +133,126 @@ if arguments.first == "--listen" {
     )
     capture.start()
 
-    FileHandle.standardError.write("listening — ctrl-c to stop\n".data(using: .utf8)!)
+    note("listening — ctrl-c to stop")
 
     // `RunLoop.run()` returns immediately when the loop has no input sources,
-    // and at this point it has none: the starvation timer is only attached once
-    // capture starts. Without something holding it open the process falls
-    // straight through and the 0.5 s start check never fires. This timer does
-    // nothing except keep the loop alive so the main queue keeps being drained.
+    // and at this point it has none. This timer does nothing except keep the
+    // loop alive so the main queue keeps being drained.
     Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in }
     RunLoop.main.run()
+    exit(0)
 }
+
+// MARK: - Full pipeline against a file
 
 if arguments.count >= 2, arguments[0] == "--file" {
-    do {
-        let store = await CaptionStore()
-        let pipeline = CaptionPipeline(
-            transcriber: ArabicTranscriber(),
-            translator: arguments.count >= 3 ? Translator(modelID: arguments[2]) : Translator(),
-            store: store
-        )
-        pipeline.logTimings = true
-        pipeline.onCaption = { index, english in
-            print("[\(index)] \(english)")
+    let path = arguments[1]
+    let modelID: String? = arguments.count >= 3 ? arguments[2] : nil
+
+    runBlocking {
+        do {
+            let store = await CaptionStore()
+            let pipeline = CaptionPipeline(
+                transcriber: ArabicTranscriber(),
+                translator: modelID.map { Translator(modelID: $0) } ?? Translator(),
+                store: store
+            )
+            pipeline.logTimings = true
+            pipeline.onCaption = { index, english in
+                print("[\(index)] \(english)")
+            }
+
+            try await pipeline.prepare { stage, fraction in
+                note("\(stage) \(Int(fraction * 100))%")
+            }
+
+            let samples = try WavReader.samples(at: URL(fileURLWithPath: path))
+            let started = Date()
+            await pipeline.begin()
+
+            // Feed in 100 ms slices so the segmenter sees the same frame cadence
+            // a live stream produces, rather than one enormous buffer.
+            let slice = AudioSegmenter.sampleRate / 10
+            for offset in stride(from: 0, to: samples.count, by: slice) {
+                pipeline.append(Array(samples[offset..<min(offset + slice, samples.count)]))
+            }
+            await pipeline.finish()
+
+            note(
+                String(
+                    format: "pipeline %.2fs for %.1fs of audio",
+                    Date().timeIntervalSince(started),
+                    Double(samples.count) / Double(AudioSegmenter.sampleRate)))
+        } catch {
+            fail(error.localizedDescription)
         }
-
-        try await pipeline.prepare { stage, fraction in
-            FileHandle.standardError.write(
-                "\(stage) \(Int(fraction * 100))%\n".data(using: .utf8)!)
-        }
-
-        let samples = try WavReader.samples(at: URL(fileURLWithPath: arguments[1]))
-        let started = Date()
-        await pipeline.begin()
-
-        // Feed in 100 ms slices so the segmenter sees the same frame cadence a
-        // live stream produces, rather than one enormous buffer.
-        let slice = AudioSegmenter.sampleRate / 10
-        for offset in stride(from: 0, to: samples.count, by: slice) {
-            pipeline.append(Array(samples[offset..<min(offset + slice, samples.count)]))
-        }
-        await pipeline.finish()
-
-        FileHandle.standardError.write(
-            String(
-                format: "pipeline %.2fs for %.1fs of audio\n",
-                Date().timeIntervalSince(started),
-                Double(samples.count) / Double(AudioSegmenter.sampleRate)
-            ).data(using: .utf8)!)
-        exit(0)
-    } catch {
-        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
-        exit(1)
-    }
-}
-
-if arguments.count == 2, arguments[0] == "--transcribe" {
-    do {
-        let transcriber = ArabicTranscriber()
-        try await transcriber.load { fraction in
-            FileHandle.standardError.write("asr \(Int(fraction * 100))%\n".data(using: .utf8)!)
-        }
-        let samples = try WavReader.samples(at: URL(fileURLWithPath: arguments[1]))
-        let started = Date()
-        let arabic = try await transcriber.transcribe(samples)
-        print(arabic)
-        FileHandle.standardError.write(
-            String(format: "decode %.2fs\n", Date().timeIntervalSince(started)).data(using: .utf8)!)
-        exit(0)
-    } catch {
-        FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
-        exit(1)
-    }
-}
-
-if arguments.isEmpty {
-    // No debug flag: run the app.
-    await MainActor.run {
-        let application = NSApplication.shared
-        let controller = AppController()
-        application.delegate = controller
-        application.setActivationPolicy(.accessory)
-        application.run()
     }
     exit(0)
 }
 
-guard arguments.count >= 2, arguments[0] == "--translate" else {
-    print(
-        """
-        usage:
-          Transcript                        run the app
-          Transcript --translate "<arabic>" [model-id]
-          Transcript --transcribe <audio>
-          Transcript --file <audio> [model-id]
-          Transcript --listen
-          Transcript --hud-preview
-          Transcript --fetch-asr
-        """)
-    exit(2)
-}
+// MARK: - ASR only
 
-// The optional model id is for comparing candidates without a rebuild; the
-// default is the one the app ships with.
-let translator = arguments.count >= 3
-    ? Translator(modelID: arguments[2])
-    : Translator()
-let started = Date()
-
-do {
-    try await translator.load { fraction in
-        FileHandle.standardError.write("load \(Int(fraction * 100))%\n".data(using: .utf8)!)
+if arguments.count == 2, arguments[0] == "--transcribe" {
+    let path = arguments[1]
+    runBlocking {
+        do {
+            let transcriber = ArabicTranscriber()
+            try await transcriber.load { fraction in
+                note("asr \(Int(fraction * 100))%")
+            }
+            let samples = try WavReader.samples(at: URL(fileURLWithPath: path))
+            let started = Date()
+            let arabic = try await transcriber.transcribe(samples)
+            print(arabic)
+            note(String(format: "decode %.2fs", Date().timeIntervalSince(started)))
+        } catch {
+            fail(error.localizedDescription)
+        }
     }
-    let loaded = Date()
-    let english = try await translator.translate(arguments[1], context: [])
-    let finished = Date()
-
-    print(english)
-    FileHandle.standardError.write(
-        String(
-            format: "load %.1fs  translate %.2fs\n",
-            loaded.timeIntervalSince(started),
-            finished.timeIntervalSince(loaded)
-        ).data(using: .utf8)!)
-} catch {
-    FileHandle.standardError.write("error: \(error.localizedDescription)\n".data(using: .utf8)!)
-    exit(1)
+    exit(0)
 }
+
+// MARK: - Translation only
+
+if arguments.count >= 2, arguments[0] == "--translate" {
+    let arabic = arguments[1]
+    let modelID: String? = arguments.count >= 3 ? arguments[2] : nil
+
+    runBlocking {
+        // The optional model id is for comparing candidates without a rebuild;
+        // the default is the one the app ships with.
+        let translator = modelID.map { Translator(modelID: $0) } ?? Translator()
+        let started = Date()
+        do {
+            try await translator.load { fraction in
+                note("load \(Int(fraction * 100))%")
+            }
+            let loaded = Date()
+            let english = try await translator.translate(arabic, context: [])
+            let finished = Date()
+
+            print(english)
+            note(
+                String(
+                    format: "load %.1fs  translate %.2fs",
+                    loaded.timeIntervalSince(started),
+                    finished.timeIntervalSince(loaded)))
+        } catch {
+            fail(error.localizedDescription)
+        }
+    }
+    exit(0)
+}
+
+print(
+    """
+    usage:
+      Transcript                        run the app
+      Transcript --translate "<arabic>" [model-id]
+      Transcript --transcribe <audio>
+      Transcript --file <audio> [model-id]
+      Transcript --listen
+      Transcript --hud-preview
+      Transcript --fetch-asr
+    """)
+exit(2)

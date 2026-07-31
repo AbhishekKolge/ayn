@@ -59,7 +59,8 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
 
             // A refused or revoked Screen Recording grant surfaces here rather
             // than at `startCapture`: the content query is what TCC gates.
-            if error != nil {
+            if let error {
+                Log.write("SCShareableContent error: \(error.localizedDescription)")
                 self.onEvent(.permissionDenied)
                 return
             }
@@ -68,6 +69,7 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
                 return
             }
 
+            Log.write("SCShareableContent returned \(content?.displays.count ?? 0) display(s)")
             let filter = SCContentFilter(
                 display: display, excludingApplications: [], exceptingWindows: [])
             Task { await self.beginCapture(with: filter) }
@@ -116,7 +118,9 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global())
             try await stream.startCapture()
             self.stream = stream
+            Log.write("SCStream startCapture returned")
         } catch {
+            Log.write("SCStream startCapture threw: \(error.localizedDescription)")
             onEvent(.permissionDenied)
         }
     }

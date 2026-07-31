@@ -38,6 +38,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     private func prepareModels() async {
         status.phase = .loading("Loading")
+        Log.write("prepareModels: start")
         do {
             try await pipeline.prepare { [weak self] stage, fraction in
                 Task { @MainActor in
@@ -49,7 +50,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
                 }
             }
             status.phase = .idle
+            Log.write("prepareModels: ready")
         } catch {
+            Log.write("prepareModels: FAILED \(error.localizedDescription)")
             status.phase = .error(error.localizedDescription)
         }
     }
@@ -65,14 +68,17 @@ public final class AppController: NSObject, NSApplicationDelegate {
         didRestartAfterStarvation = false
         store.clear()
         status.phase = .loading("Starting")
+        Log.write("startListening: begin")
 
         Task {
             await pipeline.begin()
+            Log.write("startListening: pipeline ready, starting capture")
             let capture = SystemAudioCapture(
                 onSamples: { [weak self] samples in
                     self?.pipeline.append(samples)
                 },
                 onEvent: { [weak self] event in
+                    Log.write("capture event: \(event)")
                     Task { @MainActor in self?.handle(event) }
                 }
             )
