@@ -53,14 +53,21 @@ status dot goes green when it is listening.
 
     SCStream (system audio, 48 kHz stereo)
       └─> 16 kHz mono
-           └─> segmented at 600 ms silence boundaries
+           └─> Silero VAD marks the end of each utterance (6 s hard cap)
                 └─> Cohere Transcribe (CoreML, ANE) → Arabic text
-                     └─> SILMA-9B (MLX) → English
+                     └─> Qwen3 4B (MLX) → English
                           └─> three rolling caption lines
 
-Decode and translation run on separate queues so a slow translation never
-stalls audio capture. Measured end to end: 4.49 s to process 16.4 s of audio,
-about 2 s of lag behind each utterance.
+Capture, decode, and translation run on separate queues so a slow translation
+never stalls audio, but audio reaches the recogniser through a single ordered
+consumer. That ordering is load-bearing: the segmenter and the VAD are both
+stateful and capture delivers a buffer every few milliseconds, so parallel
+delivery scrambles the audio and Cohere answers a greeting with "I'm
+subscribing to this channel".
+
+Measured warm: decode 0.4-0.8 s, translate 0.5-0.9 s. Lag is dominated by how
+long the speaker keeps talking, since a caption cannot be produced until the
+utterance ends.
 
 ## Debug entry points
 
