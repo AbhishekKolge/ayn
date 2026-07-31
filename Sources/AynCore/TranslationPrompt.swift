@@ -60,6 +60,38 @@ public enum TranslationPrompt {
         rest out.
         """
 
+    /// What the translator replies with in place of a translation when the
+    /// transcript is not Arabic speech.
+    public static let skipSentinel = "<skip>"
+
+    /// `systemPrompt` plus the instruction that produces `skipSentinel`.
+    ///
+    /// A separate constant rather than a clause folded in unconditionally,
+    /// because turning the feature off has to remove the instruction, not merely
+    /// ignore its output: a model still told to emit the sentinel would put the
+    /// literal text on screen as a caption.
+    public static let arabicOnlySystemPrompt = """
+        \(systemPrompt)
+
+        Some transcripts are not Arabic speech at all. If the transcript is in \
+        another language — including English written in Arabic letters — or is \
+        only a non-speech sound such as laughter, crying, coughing, or humming, \
+        reply with exactly \(skipSentinel) and nothing else. Do not translate \
+        it and do not explain it.
+
+        A sentence that mixes Arabic with some English words is still Arabic. \
+        Translate it normally.
+        """
+
+    /// Whether a translator reply is the sentinel rather than a translation.
+    ///
+    /// Matched on letters alone, so quotes, case and a trailing full stop do not
+    /// smuggle the sentinel onto the screen. The cost is that a one-word
+    /// translation that happens to be "skip" is discarded.
+    public static func isSkip(_ english: String) -> Bool {
+        english.lowercased().filter { $0.isLetter } == "skip"
+    }
+
     /// `foldSystemIntoFirstUser` merges the instructions into the first user
     /// turn instead of emitting a system turn.
     ///
@@ -70,11 +102,14 @@ public enum TranslationPrompt {
     public static func messages(
         arabic: String,
         context: [TranslationExchange],
-        foldSystemIntoFirstUser: Bool = false
+        foldSystemIntoFirstUser: Bool = false,
+        arabicOnly: Bool = true
     ) -> [PromptMessage] {
+        let instructions = arabicOnly ? arabicOnlySystemPrompt : systemPrompt
+
         var messages: [PromptMessage] = []
         if !foldSystemIntoFirstUser {
-            messages.append(PromptMessage(role: .system, content: systemPrompt))
+            messages.append(PromptMessage(role: .system, content: instructions))
         }
 
         var turns: [PromptMessage] = []
@@ -86,7 +121,7 @@ public enum TranslationPrompt {
 
         if foldSystemIntoFirstUser, let first = turns.first {
             turns[0] = PromptMessage(
-                role: .user, content: "\(systemPrompt)\n\n\(first.content)")
+                role: .user, content: "\(instructions)\n\n\(first.content)")
         }
 
         messages.append(contentsOf: turns)

@@ -12,7 +12,7 @@ final class TranslationPromptTests: XCTestCase {
 
         XCTAssertEqual(messages.count, 2)
         XCTAssertEqual(messages.first?.role, .system)
-        XCTAssertEqual(messages.first?.content, TranslationPrompt.systemPrompt)
+        XCTAssertEqual(messages.first?.content, TranslationPrompt.arabicOnlySystemPrompt)
         XCTAssertEqual(messages.last?.role, .user)
         XCTAssertEqual(messages.last?.content, "مرحبا")
     }
@@ -79,5 +79,56 @@ final class TranslationPromptTests: XCTestCase {
             "instructions belong on the first turn the model reads")
         XCTAssertTrue(messages[0].content.hasSuffix("أ"))
         XCTAssertFalse(messages[2].content.contains(TranslationPrompt.systemPrompt))
+    }
+
+    func testArabicOnlyIsTheDefaultAndInstructsTheSentinel() {
+        let messages = TranslationPrompt.messages(arabic: "مرحبا", context: [])
+
+        XCTAssertEqual(messages.first?.content, TranslationPrompt.arabicOnlySystemPrompt)
+        XCTAssertTrue(
+            messages.first?.content.contains(TranslationPrompt.skipSentinel) ?? false,
+            "the model cannot emit a sentinel it was never given")
+    }
+
+    func testArabicOnlyCanBeTurnedOff() {
+        let messages = TranslationPrompt.messages(
+            arabic: "مرحبا", context: [], arabicOnly: false)
+
+        XCTAssertEqual(messages.first?.content, TranslationPrompt.systemPrompt)
+        XCTAssertFalse(
+            messages.first?.content.contains(TranslationPrompt.skipSentinel) ?? true,
+            "a model still told to skip would put the literal sentinel on screen")
+    }
+
+    func testArabicOnlyPromptBuildsOnTheBasePrompt() {
+        XCTAssertTrue(
+            TranslationPrompt.arabicOnlySystemPrompt.hasPrefix(TranslationPrompt.systemPrompt),
+            "the translation instructions still apply to everything it does not skip")
+    }
+
+    func testFoldedArabicOnlyPromptCarriesTheSentinelInstruction() {
+        let messages = TranslationPrompt.messages(
+            arabic: "مرحبا", context: [], foldSystemIntoFirstUser: true)
+
+        XCTAssertEqual(messages.count, 1)
+        XCTAssertTrue(messages[0].content.contains(TranslationPrompt.skipSentinel))
+    }
+
+    func testSentinelIsRecognised() {
+        XCTAssertTrue(TranslationPrompt.isSkip("<skip>"))
+    }
+
+    func testSentinelIsRecognisedThroughModelDressing() {
+        // Small models wrap short answers and punctuate them. A caption reading
+        // `"<skip>."` would defeat the point.
+        XCTAssertTrue(TranslationPrompt.isSkip(" \"<skip>.\" "))
+        XCTAssertTrue(TranslationPrompt.isSkip("<SKIP>"))
+        XCTAssertTrue(TranslationPrompt.isSkip("skip"))
+    }
+
+    func testATranslationIsNotTheSentinel() {
+        XCTAssertFalse(TranslationPrompt.isSkip("How are you today?"))
+        XCTAssertFalse(TranslationPrompt.isSkip("Skip the first item"))
+        XCTAssertFalse(TranslationPrompt.isSkip(""))
     }
 }
