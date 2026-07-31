@@ -56,9 +56,10 @@ status dot goes green when it is listening.
     SCStream (system audio, 48 kHz stereo)
       └─> 16 kHz mono
            └─> Silero VAD marks the end of each utterance (6 s hard cap)
-                └─> Cohere Transcribe (CoreML, ANE) → Arabic text
-                     └─> Qwen3 4B (MLX) → English
-                          └─> three rolling caption lines
+                └─> Cohere Transcribe (CoreML, ANE) → text, language as spoken
+                     └─> anything but Arabic speech dropped
+                          └─> Qwen3 4B (MLX) → English
+                               └─> three rolling caption lines
 
 Capture, decode, and translation run on separate queues so a slow translation
 never stalls audio, but audio reaches the recogniser through a single ordered
@@ -70,6 +71,20 @@ subscribing to this channel".
 Measured warm: decode 0.4-0.8 s, translate 0.5-0.9 s. Lag is dominated by how
 long the speaker keeps talking, since a caption cannot be produced until the
 utterance ends.
+
+Only Arabic is captioned. English on the call, laughter and other non-speech
+produce no line. This costs nothing: the decoder is asked which language it
+heard rather than told, so English arrives in Latin script and a character
+filter drops it before translation.
+
+Telling it was the mistake. With both language slots forced to `<|ar|>` the
+decoder does not merely lean Arabic, it asserts the audio is Arabic and invents
+Arabic to match — spoken English came back as fluent, grammatical, unrelated
+sentences that no filter downstream could distinguish from speech. `<|unklang|>`
+costs about one letter of one proper noun across three FLEURS `ar_eg` clips.
+
+A sentence mixing Arabic and English is kept, since dropping it would lose the
+Arabic in it. Set `AYN_ARABIC_ONLY=0` to caption everything the decoder returns.
 
 ## Debug entry points
 
@@ -89,8 +104,9 @@ locally converted MLX model.
 ## Models
 
 **Speech**: `BarathwajAnandan/cohere-transcribe-03-2026-CoreML-6bit`, ~1.4 GB,
-run through FluidAudio's `CohereTranscribeAsrManager`. Arabic is forced by
-substituting the manifest prompt template's language token with `<|ar|>`.
+run through FluidAudio's `CohereTranscribeAsrManager`. The manifest prompt
+template's two language slots are substituted with `<|unklang|>`, so the
+decoder reports the language it heard instead of being handed one.
 
 **Translation**: `mlx-community/Qwen3-4B-Instruct-2507-4bit`, ~2.3 GB.
 
