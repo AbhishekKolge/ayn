@@ -41,22 +41,49 @@ final class AudioSegmenterTests: XCTestCase {
         segmenter.append(tone(seconds: 1.5))
         segmenter.append(silence(seconds: 0.7))
 
-        // Closes once silence reaches 0.6 s, so the segment is 1.5 s + 0.6 s.
+        // Closes once silence reaches 0.4 s, so the segment is 1.5 s + 0.4 s.
         XCTAssertEqual(segments.count, 1)
-        XCTAssertEqual(segments.first?.count, Int(Double(AudioSegmenter.sampleRate) * 2.1))
+        XCTAssertEqual(segments.first?.count, Int(Double(AudioSegmenter.sampleRate) * 1.9))
     }
 
     func testSpeechBelowMinimumWaitsForFlush() {
         var segments: [[Float]] = []
         let segmenter = AudioSegmenter { segments.append($0) }
 
-        segmenter.append(tone(seconds: 0.5))
+        segmenter.append(tone(seconds: 0.3))
         segmenter.append(silence(seconds: 1.0))
-        XCTAssertTrue(segments.isEmpty, "0.5 s of speech is below the 1.0 s close threshold")
+        XCTAssertTrue(segments.isEmpty, "0.3 s of speech is below the 0.4 s close threshold")
 
         segmenter.flush()
-        XCTAssertEqual(segments.count, 1, "flush emits it because 0.5 s clears the 0.3 s floor")
-        XCTAssertEqual(segments.first?.count, Int(Double(AudioSegmenter.sampleRate) * 1.5))
+        XCTAssertEqual(segments.count, 1, "flush emits it because 0.3 s clears the 0.3 s floor")
+        XCTAssertEqual(segments.first?.count, Int(Double(AudioSegmenter.sampleRate) * 1.3))
+    }
+
+    func testShortUtteranceClosesQuickly() {
+        var segments: [[Float]] = []
+        let segmenter = AudioSegmenter { segments.append($0) }
+
+        segmenter.append(tone(seconds: 0.5))
+        segmenter.append(silence(seconds: 0.5))
+
+        XCTAssertEqual(segments.count, 1, "half a second of speech is a caption-sized turn")
+        XCTAssertEqual(
+            segments.first?.count, Int(Double(AudioSegmenter.sampleRate) * 0.9),
+            "0.5 s speech + 0.4 s trailing silence")
+    }
+
+    func testRoomToneIsNotMistakenForSpeech() {
+        var segments: [[Float]] = []
+        let segmenter = AudioSegmenter { segments.append($0) }
+
+        // RMS ~0.021, above the old 0.005 floor and below the current 0.04 one.
+        let hum = (0..<(AudioSegmenter.sampleRate * 3)).map { index in
+            0.03 * sin(2 * .pi * 60 * Float(index) / Float(AudioSegmenter.sampleRate))
+        }
+        segmenter.append(hum)
+        segmenter.flush()
+
+        XCTAssertTrue(segments.isEmpty, "a noise floor must not read as speech and defeat cutting")
     }
 
     func testContinuousSpeechClosesAtDefaultCap() {

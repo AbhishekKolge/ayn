@@ -10,13 +10,22 @@ public final class AudioSegmenter {
     public static let sampleRate = 16_000
 
     /// Frames quieter than this count as silence.
-    private static let silenceThreshold: Float = 0.005
+    ///
+    /// 0.04, matching the value FluidVoice arrived at for the same job. The
+    /// original 0.005 was tuned against synthesised audio and is far below the
+    /// noise floor of a real system-audio stream, so silence was never detected
+    /// at all: every segment ran to the hard cap instead of closing on a pause,
+    /// which put captions ~20s behind the speaker.
+    private static let silenceThreshold: Float = 0.04
     /// Loudness is evaluated over 100 ms frames.
     private static let frameSamples = sampleRate / 10
     /// A segment needs this much speech before trailing silence may close it.
-    private static let minSpeechSamples = sampleRate
-    /// Silence this long closes a segment that has enough speech.
-    private static let trailingSilenceSamples = sampleRate * 6 / 10
+    /// Short, because a caption that waits for a full second of speech cannot
+    /// keep up with a conversation of brief turns.
+    private static let minSpeechSamples = sampleRate * 2 / 5
+    /// Silence this long closes a segment that has enough speech. This is paid
+    /// on every caption, so it is the single biggest lever on perceived lag.
+    private static let trailingSilenceSamples = sampleRate * 2 / 5
     /// `flush` emits an open segment only if it holds at least this much speech.
     private static let flushMinSpeechSamples = sampleRate * 3 / 10
 

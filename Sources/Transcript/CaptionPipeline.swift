@@ -123,6 +123,10 @@ public final class CaptionPipeline {
     private func enqueueDecode(_ samples: [Float]) {
         let index = nextIndex
         nextIndex += 1
+        Log.write(
+            String(
+                format: "segment[%d] cut at %.1fs of audio", index,
+                Double(samples.count) / Double(AudioSegmenter.sampleRate)))
         let store = self.store
         Task { @MainActor in store.beginSegment(index: index) }
         decodeContinuation?.yield((index, samples))
@@ -138,13 +142,13 @@ public final class CaptionPipeline {
         let started = Date()
         do {
             let arabic = try await transcriber.transcribe(samples)
+            let decodeLine = String(
+                format: "decode[%d] %.2fs (%.1fs audio)", index,
+                Date().timeIntervalSince(started),
+                Double(samples.count) / Double(AudioSegmenter.sampleRate))
+            Log.write(decodeLine)
             if logTimings {
-                FileHandle.standardError.write(
-                    String(
-                        format: "  decode[%d] %.2fs (%.1fs audio)\n", index,
-                        Date().timeIntervalSince(started),
-                        Double(samples.count) / Double(AudioSegmenter.sampleRate)
-                    ).data(using: .utf8)!)
+                FileHandle.standardError.write("  \(decodeLine)\n".data(using: .utf8)!)
             }
             // A blank decode still has to reach the store so ordering advances
             // and the in-flight marker clears.
@@ -163,13 +167,13 @@ public final class CaptionPipeline {
         let store = self.store
         let started = Date()
         var english = try? await translator.translate(arabic, context: history)
+        let translateLine = String(
+            format: "translate[%d] %.2fs (%d words)", index,
+            Date().timeIntervalSince(started),
+            arabic.split(whereSeparator: { $0.isWhitespace }).count)
+        Log.write(translateLine)
         if logTimings {
-            FileHandle.standardError.write(
-                String(
-                    format: "  translate[%d] %.2fs (%d words)\n", index,
-                    Date().timeIntervalSince(started),
-                    arabic.split(whereSeparator: { $0.isWhitespace }).count
-                ).data(using: .utf8)!)
+            FileHandle.standardError.write("  \(translateLine)\n".data(using: .utf8)!)
         }
         if english?.isEmpty ?? true {
             // One retry: a token-cap trip or a transient MLX failure usually
