@@ -45,6 +45,26 @@ public final class CaptionPipeline {
     /// models are in fact fine and simply absent. A trivial inference on a
     /// timer is enough to keep the pages hot.
     private var keepWarmTask: Task<Void, Never>?
+    private var previewTask: Task<Void, Never>?
+
+    /// Shows the sentence in progress before the speaker finishes it.
+    ///
+    /// Costs a decode and a translation per tick, which is close to the tick
+    /// itself — the models run near continuously while someone is talking. That
+    /// is the price of not waiting for the pause, and it is only affordable
+    /// because the translator is 2.3 GB rather than 4.9 GB.
+    /// Set `TRANSCRIPT_LIVE_PREVIEW=0` to turn it off without a rebuild — the
+    /// cost is continuous, so it is worth being able to judge with and without.
+    public var livePreview = ProcessInfo.processInfo.environment["TRANSCRIPT_LIVE_PREVIEW"] != "0"
+
+    /// A tick is skipped outright while the previous one is still running,
+    /// rather than queued. FluidVoice does the same for the same reason: a
+    /// preview that arrives after the caption it was guessing at is worse than
+    /// no preview, and a backlog guarantees exactly that.
+    private var previewInFlight = false
+
+    /// Matches FluidVoice's interval for this recogniser.
+    private static let previewInterval: UInt64 = 1_200_000_000
     private let activityLock = NSLock()
     private var lastActivityAt = Date()
 
@@ -151,6 +171,16 @@ public final class CaptionPipeline {
             }
         }
 
+        previewTask = livePreview
+            ? Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: Self.previewInterval)
+                    guard let self, !Task.isCancelled else { return }
+                    await self.updatePreview()
+                }
+            }
+            : nil
+
         markActivity()
         keepWarmTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -160,6 +190,29 @@ public final class CaptionPipeline {
                 await self.keepWarm()
             }
         }
+    }
+
+    /// Decodes and translates the sentence in progress, so text appears while
+    /// the speaker is still talking rather than only after they stop.
+    ///
+    /// The result is a guess and is kept out of `lines` and out of `history`:
+    /// feeding a half-heard fragment back as translator context would let one
+    /// mistake steer the sentences after it.
+    private func updatePreview() async {
+        guard !previewInFlight, let open = segmenter?.openSegment else { return }
+        previewInFlight = true
+        defer { previewInFlight = false }
+
+        guard let arabic = try? await transcriber.transcribe(open), !arabic.isEmpty else { return }
+        guard let english = try? await translator.translate(arabic, context: []), !english.isEmpty
+        else { return }
+
+        // The utterance may have closed while this was in flight, in which case
+        // the settled caption already replaced it and this guess is stale.
+        guard segmenter?.openSegment != nil else { return }
+
+        let store = self.store
+        await MainActor.run { store.setPreview(english) }
     }
 
     /// One cheap inference through each model, purely to keep their pages
@@ -185,6 +238,9 @@ public final class CaptionPipeline {
 
     /// Closes both queues and waits for every in-flight segment to land.
     public func finish() async {
+        previewTask?.cancel()
+        previewTask = nil
+
         // Audio first: it is what still feeds segmentation, so closing a later
         // queue before it would drop the final utterance.
         audioContinuation?.finish()
