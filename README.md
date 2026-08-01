@@ -187,6 +187,31 @@ speech from a busy room, and no constant works across devices.
 deliberately contains no transcript text: the app exists so that call contents
 stay on the machine, and writing them to a log file quietly undoes that.
 
+It is roughly three lines per caption, or about 150 KB an hour of continuous
+speech, and it starts over at 5 MB. Rotating it would keep two generations of
+something nobody reads twice.
+
+## Memory over a long call
+
+Everything the pipeline holds is bounded by construction: three caption lines,
+two exchanges of translation context, one 6 s segment, one 4096-sample VAD
+window. The KV cache is built fresh per translation and released with it.
+
+The one thing that was not bounded is MLX's buffer pool. MLX does not return
+freed buffers to the system — it pools them for reuse — and the pool's ceiling
+defaults to the overall memory limit, itself 1.5x the device's recommended
+working set. On a 16 GB machine that is a licence to hold most of the machine.
+Measured on one caption-length translation it parks 273 MB and keeps it.
+
+`MLXBufferPool` caps it at 64 MB at startup, which costs nothing: 256 MB, 64 MB
+and 2 MB all translated the same sentence in 0.53 s. Recycling is worth little
+at batch one. `AYN_MLX_CACHE_MB` re-runs that experiment without a rebuild, and
+`--translate` prints the pool alongside its timings.
+
+This matters here because of what the model choice already established — the
+weights only stay resident on a machine with room to spare, and a pool growing
+beside them is what takes that room away.
+
 ## Tests
 
     swift test
