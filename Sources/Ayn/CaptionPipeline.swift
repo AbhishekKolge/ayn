@@ -154,6 +154,15 @@ public final class CaptionPipeline {
     }
 
     public func begin() async {
+        // A second `begin` without an intervening `finish` used to strand the
+        // previous session's tasks: the keep-warm one is never cancelled and
+        // goes on running an inference every 20 s for the life of the process,
+        // and the three consumers sit on streams nothing will ever close. The
+        // caller is not supposed to do this — `AppController` now holds the
+        // Listen button until the drain completes — but the cost of it
+        // happening anyway is a leak that only shows up hours later.
+        tearDown()
+
         // The cap comes from the model manifest, which `prepare` has already
         // loaded. Reading it is an actor hop, which is why `begin` is async.
         let cap = await transcriber.maxSegmentSamples
@@ -241,6 +250,37 @@ public final class CaptionPipeline {
 
     public func append(_ samples: [Float]) {
         audioContinuation?.yield(samples)
+    }
+
+    /// Drops the previous session's queues and tasks without draining them.
+    ///
+    /// `finish` is the orderly counterpart and the one a caller should use.
+    /// This is for `begin` arriving on a pipeline that was never finished,
+    /// where there is no session left to be orderly about and the only thing
+    /// that matters is that nothing from it is still running. It deliberately
+    /// does not flush the segmenter: that would push a stray utterance into a
+    /// pipeline being rebuilt underneath it.
+    private func tearDown() {
+        keepWarmTask?.cancel()
+        keepWarmTask = nil
+
+        audioContinuation?.finish()
+        audioContinuation = nil
+        audioTask?.cancel()
+        audioTask = nil
+
+        decodeContinuation?.finish()
+        decodeContinuation = nil
+        decodeTask?.cancel()
+        decodeTask = nil
+
+        translateContinuation?.finish()
+        translateContinuation = nil
+        translateTask?.cancel()
+        translateTask = nil
+
+        segmenter = nil
+        pendingSegments.removeAll()
     }
 
     /// Closes both queues and waits for every in-flight segment to land.
