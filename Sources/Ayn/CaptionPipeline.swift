@@ -1,6 +1,85 @@
 import Foundation
 import AynCore
 
+/// Tracks settled captions so the live preview can stand aside for them.
+///
+/// The recogniser and the translator are both actors — one slot each — so a
+/// preview already inside one holds up the settled caption queued behind it.
+/// Measured, that was the largest single term in caption lag: the preview loop
+/// ran at close to a 100% duty cycle while anyone was talking, so a cut
+/// arriving mid-tick waited out a decode and a translation it had no use for.
+///
+/// Two rules fix it. A tick does not start while a settled caption is in
+/// flight, and a tick already running abandons its result the moment a cut
+/// happens — the generation counter is how it finds out.
+private final class SettledWork: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outstanding = 0
+    private var generation = 0
+
+    /// Registers a cut, returning the generation the new utterance belongs to.
+    @discardableResult
+    func begin() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        outstanding += 1
+        generation += 1
+        return generation
+    }
+
+    func end() {
+        lock.lock()
+        outstanding = max(0, outstanding - 1)
+        lock.unlock()
+    }
+
+    /// Clears the count for a new session.
+    ///
+    /// The pipeline outlives Stop and Listen, so a count carried across would
+    /// be permanent: an utterance abandoned at Stop leaves an outstanding
+    /// caption that never lands, and the preview would then never run again for
+    /// the life of the app.
+    func reset() {
+        lock.lock()
+        outstanding = 0
+        lock.unlock()
+    }
+
+    var currentGeneration: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    /// True while nothing settled is waiting and no cut has happened since
+    /// `generation` was taken.
+    func previewMayRun(at generation: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return outstanding == 0 && self.generation == generation
+    }
+}
+
+/// Rate-limits a translation in progress on its way to the screen.
+///
+/// Generation emits a chunk every few milliseconds. Each one is a hop to the
+/// MainActor and a SwiftUI invalidation, and a caption that rewrites itself
+/// sixty times a second reads as flicker rather than as writing.
+private final class PartialThrottle: @unchecked Sendable {
+    private static let interval: TimeInterval = 0.08
+    private let lock = NSLock()
+    private var lastEmit = Date.distantPast
+
+    func shouldEmit() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = Date()
+        guard now.timeIntervalSince(lastEmit) >= Self.interval else { return false }
+        lastEmit = now
+        return true
+    }
+}
+
 /// Segment audio, decode Arabic, translate to English, publish captions.
 ///
 /// Decode and translation are two independent serial queues, not one. A slow
@@ -10,12 +89,24 @@ public final class CaptionPipeline {
     public var onCaption: ((Int, String) -> Void)?
 
     private let detector = SpeechDetector()
-    private let transcriber: ArabicTranscriber
+    private let transcriber: any SpeechRecognizer
+
+    /// The same recogniser again when it can decode incrementally, and nil when
+    /// it cannot. Its presence is what selects the streaming preview path.
+    private let streaming: (any StreamingSpeechRecognizer)?
+
     private let translator: Translator
     private let store: CaptionStore
 
     private var segmenter: AudioSegmenter?
     private var nextIndex = 0
+
+    private let settled = SettledWork()
+
+    /// Cuts waiting for their transcript to be pulled out of the streaming
+    /// recogniser. Only touched from the audio consumer, which is the only
+    /// place a cut can happen and the only place the stream is fed.
+    private var pendingSegments: [Int] = []
 
     /// Capture delivers buffers every few milliseconds on its own thread, and
     /// both the segmenter and the VAD are stateful. Everything therefore goes
@@ -49,10 +140,10 @@ public final class CaptionPipeline {
 
     /// Shows the sentence in progress before the speaker finishes it.
     ///
-    /// Costs a decode and a translation per tick, which is close to the tick
-    /// itself — the models run near continuously while someone is talking. That
-    /// is the price of not waiting for the pause, and it is only affordable
-    /// because the translator is 2.3 GB rather than 4.9 GB.
+    /// Under a streaming recogniser the Arabic is already decoded and a tick
+    /// costs only the translation. Under Cohere it costs a decode of the whole
+    /// open segment as well, which grows with the square of the utterance —
+    /// that is the price of not waiting for the pause.
     /// Set `AYN_LIVE_PREVIEW=0` to turn it off without a rebuild — the
     /// cost is continuous, so it is worth being able to judge with and without.
     public var livePreview = ProcessInfo.processInfo.environment["AYN_LIVE_PREVIEW"] != "0"
@@ -72,6 +163,11 @@ public final class CaptionPipeline {
     /// no preview, and a backlog guarantees exactly that.
     private var previewInFlight = false
 
+    /// The Arabic the last preview translated. A streaming recogniser is asked
+    /// far more often than it produces new words, and re-translating text
+    /// already on screen is a whole generation spent to redraw it unchanged.
+    private var lastPreviewArabic = ""
+
     /// Matches FluidVoice's interval for this recogniser.
     private static let previewInterval: UInt64 = 1_200_000_000
     private let activityLock = NSLock()
@@ -89,8 +185,9 @@ public final class CaptionPipeline {
         return Date().timeIntervalSince(lastActivityAt)
     }
 
-    public init(transcriber: ArabicTranscriber, translator: Translator, store: CaptionStore) {
+    public init(transcriber: any SpeechRecognizer, translator: Translator, store: CaptionStore) {
         self.transcriber = transcriber
+        self.streaming = transcriber as? any StreamingSpeechRecognizer
         self.translator = translator
         self.store = store
     }
@@ -145,11 +242,15 @@ public final class CaptionPipeline {
         // loaded. Reading it is an actor hop, which is why `begin` is async.
         let cap = await transcriber.maxSegmentSamples
         await detector.reset()
+        await streaming?.resetStreaming()
+        settled.reset()
+        pendingSegments.removeAll()
+        lastPreviewArabic = ""
         // The VAD decides where utterances end; the segmenter only buffers and
         // enforces the cap.
         segmenter = AudioSegmenter(maxSegmentSamples: cap, externalCuts: true) {
             [weak self] samples in
-            self?.enqueueDecode(samples)
+            self?.enqueueSegment(samples)
         }
 
         let (audioStream, audioContinuation) = AsyncStream<[Float]>.makeStream()
@@ -158,9 +259,15 @@ public final class CaptionPipeline {
             for await samples in audioStream {
                 guard let self else { return }
                 self.segmenter?.append(samples)
+                // Before the VAD, so that a cut in this same buffer finishes an
+                // utterance the recogniser has already been given in full.
+                if let streaming = self.streaming {
+                    try? await streaming.appendStreaming(samples)
+                }
                 if await self.detector.process(samples) {
                     self.segmenter?.cut()
                 }
+                await self.drainPendingSegments()
             }
         }
 
@@ -208,33 +315,68 @@ public final class CaptionPipeline {
     /// feeding a half-heard fragment back as translator context would let one
     /// mistake steer the sentences after it.
     private func updatePreview() async {
-        guard !previewInFlight, let open = segmenter?.openSegment else { return }
+        guard !previewInFlight else { return }
+        // Taken before anything is awaited: everything below checks its result
+        // against this, and a cut arriving in between is exactly the case the
+        // check exists for.
+        let generation = settled.currentGeneration
+        guard settled.previewMayRun(at: generation) else { return }
+
         previewInFlight = true
         defer { previewInFlight = false }
 
-        guard let arabic = try? await transcriber.transcribe(open), !arabic.isEmpty else { return }
+        let arabic: String
+        if let streaming {
+            // Already decoded chunk by chunk as the audio arrived. This only
+            // detokenises what is there, so it costs nothing worth measuring.
+            arabic = await streaming.partialTranscript()
+        } else {
+            guard let open = segmenter?.openSegment,
+                let decoded = try? await transcriber.transcribe(open)
+            else { return }
+            arabic = decoded
+        }
+
+        guard !arabic.isEmpty, settled.previewMayRun(at: generation) else { return }
         // Without this the provisional line shows the English the settled
         // caption is about to suppress.
         if arabicOnly, ArabicGate.verdict(for: arabic) == .drop { return }
+        guard arabic != lastPreviewArabic else { return }
+        lastPreviewArabic = arabic
 
-        guard let english = try? await translator.translate(arabic, context: []), !english.isEmpty
-        else { return }
+        let store = self.store
+        let settled = self.settled
+        let throttle = PartialThrottle()
+        let english = try? await translator.translate(
+            arabic,
+            context: [],
+            onPartial: { text in
+                guard settled.previewMayRun(at: generation), throttle.shouldEmit() else { return }
+                Task { @MainActor in store.setPreview(text) }
+            })
+        guard let english, !english.isEmpty else { return }
 
         // The utterance may have closed while this was in flight, in which case
         // the settled caption already replaced it and this guess is stale.
-        guard segmenter?.openSegment != nil else { return }
+        guard settled.previewMayRun(at: generation), segmenter?.openSegment != nil else { return }
 
-        let store = self.store
         await MainActor.run { store.setPreview(english) }
     }
 
     /// One cheap inference through each model, purely to keep their pages
     /// resident. Deliberately tiny: a quarter second of silence and two words.
     private func keepWarm() async {
+        // A streaming recogniser is decoding into state that `transcribe`
+        // clears, so warming it mid-utterance would throw away what the speaker
+        // has said so far. The cap on that loss is the preview threshold, which
+        // is what this reads.
+        guard segmenter?.openSegment == nil else { return }
+
         let started = Date()
         _ = try? await transcriber.transcribe(
             [Float](repeating: 0, count: AudioSegmenter.sampleRate / 4))
         _ = try? await translator.translate("نعم", context: [])
+        await streaming?.resetStreaming()
         markActivity()
 
         let elapsed = Date().timeIntervalSince(started)
@@ -266,6 +408,9 @@ public final class CaptionPipeline {
 
         segmenter?.flush()
         segmenter = nil
+        // The flush may have cut one last utterance, and the audio consumer
+        // that would normally drain it has already stopped.
+        await drainPendingSegments()
 
         // Decode first: it is what still feeds the translate queue, so closing
         // that one first would drop the last segment's translation.
@@ -280,16 +425,59 @@ public final class CaptionPipeline {
         translateTask = nil
     }
 
-    private func enqueueDecode(_ samples: [Float]) {
+    /// Registers a finished utterance and starts it down the pipeline.
+    ///
+    /// Under a streaming recogniser the audio is already inside the model, so
+    /// the samples are used only for the log line — the transcript comes from
+    /// `finishStreaming`, which is why that case defers to the audio consumer
+    /// rather than yielding to the decode queue.
+    private func enqueueSegment(_ samples: [Float]) {
         let index = nextIndex
         nextIndex += 1
+        settled.begin()
+        lastPreviewArabic = ""
         Log.write(
             String(
                 format: "segment[%d] cut at %.1fs of audio", index,
                 Double(samples.count) / Double(AudioSegmenter.sampleRate)))
         let store = self.store
         Task { @MainActor in store.beginSegment(index: index) }
-        decodeContinuation?.yield((index, samples))
+
+        if streaming != nil {
+            pendingSegments.append(index)
+        } else {
+            decodeContinuation?.yield((index, samples))
+        }
+    }
+
+    /// Pulls the transcript for every cut the streaming recogniser is holding.
+    ///
+    /// Runs on the audio consumer so that it happens between one buffer and the
+    /// next: the recogniser has been given exactly this utterance and nothing
+    /// of the one after it.
+    private func drainPendingSegments() async {
+        guard let streaming else { return }
+        while !pendingSegments.isEmpty {
+            let index = pendingSegments.removeFirst()
+            markActivity()
+            let started = Date()
+            do {
+                let arabic = try await streaming.finishStreaming()
+                let line = String(
+                    format: "decode[%d] %.2fs (streaming)", index,
+                    Date().timeIntervalSince(started))
+                Log.write(line)
+                if logTimings {
+                    FileHandle.standardError.write("  \(line)\n".data(using: .utf8)!)
+                }
+                await deliver(index: index, arabic: arabic)
+            } catch {
+                // One bad segment never kills the session.
+                settled.end()
+                let store = self.store
+                await MainActor.run { store.fail(index: index) }
+            }
+        }
     }
 
     /// Per-stage timings on stderr. Kept because the two queues can overlap,
@@ -311,31 +499,51 @@ public final class CaptionPipeline {
             if logTimings {
                 FileHandle.standardError.write("  \(decodeLine)\n".data(using: .utf8)!)
             }
-            // A blank decode still has to reach the store so ordering advances
-            // and the in-flight marker clears. A filtered one is the same case:
-            // it happened, and it has nothing worth showing.
-            let filtered = arabicOnly && ArabicGate.verdict(for: arabic) == .drop
-            guard !arabic.isEmpty, !filtered else {
-                if filtered {
-                    // The reason, never the text: this log exists alongside a
-                    // promise that transcripts stay off disk.
-                    Log.write("segment[\(index)] dropped, not Arabic speech")
-                }
-                await MainActor.run { store.complete(index: index, text: "") }
-                return
-            }
-            translateContinuation?.yield((index, arabic))
+            await deliver(index: index, arabic: arabic)
         } catch {
             // One bad segment never kills the session.
+            settled.end()
             await MainActor.run { store.fail(index: index) }
         }
     }
 
+    /// Applies the language gate and hands what survives to the translator.
+    private func deliver(index: Int, arabic: String) async {
+        let store = self.store
+        // A blank decode still has to reach the store so ordering advances
+        // and the in-flight marker clears. A filtered one is the same case:
+        // it happened, and it has nothing worth showing.
+        let filtered = arabicOnly && ArabicGate.verdict(for: arabic) == .drop
+        guard !arabic.isEmpty, !filtered else {
+            if filtered {
+                // The reason, never the text: this log exists alongside a
+                // promise that transcripts stay off disk.
+                Log.write("segment[\(index)] dropped, not Arabic speech")
+            }
+            await MainActor.run { store.complete(index: index, text: "") }
+            settled.end()
+            return
+        }
+        translateContinuation?.yield((index, arabic))
+    }
+
     private func translate(index: Int, arabic: String) async {
         let store = self.store
+        let settled = self.settled
         markActivity()
         let started = Date()
-        var english = try? await translator.translate(arabic, context: history)
+        // The caption is drawn as it is generated. Waiting for the whole
+        // sentence spends most of a second with a blank screen and then fills
+        // it at once; this puts the first English word up almost immediately
+        // and lets the rest arrive under it.
+        let throttle = PartialThrottle()
+        var english = try? await translator.translate(
+            arabic,
+            context: history,
+            onPartial: { text in
+                guard throttle.shouldEmit() else { return }
+                Task { @MainActor in store.setPreview(text, settling: true) }
+            })
         let translateLine = String(
             format: "translate[%d] %.2fs (%d words)", index,
             Date().timeIntervalSince(started),
@@ -352,6 +560,7 @@ public final class CaptionPipeline {
 
         guard let english, !english.isEmpty else {
             await MainActor.run { store.fail(index: index) }
+            settled.end()
             return
         }
 
@@ -362,6 +571,9 @@ public final class CaptionPipeline {
 
         markActivity()
         await MainActor.run { store.complete(index: index, text: english) }
+        // After the store, so the preview loop cannot resume and paint over the
+        // caption that just settled.
+        settled.end()
         onCaption?(index, english)
     }
 }

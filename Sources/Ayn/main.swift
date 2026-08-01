@@ -105,18 +105,38 @@ if arguments.first == "--hud-preview" {
 if arguments.first == "--fetch-asr" {
     runBlocking {
         do {
-            let directory = try await CohereArtifacts.ensurePresent { fraction in
-                note("download \(Int(fraction * 100))%")
-            }
-            let manifest = try CohereArtifacts.loadManifest(at: directory)
-            let raw = try CohereArtifacts.rawManifest(at: directory)
-            let ids = CoherePromptTemplate.promptIDs(
-                template: raw.promptIDs, idToToken: raw.idToToken)
+            switch SpeechBackend.selected {
+            case .cohere:
+                let directory = try await CohereArtifacts.ensurePresent { fraction in
+                    note("download \(Int(fraction * 100))%")
+                }
+                let manifest = try CohereArtifacts.loadManifest(at: directory)
+                let raw = try CohereArtifacts.rawManifest(at: directory)
+                let ids = CoherePromptTemplate.promptIDs(
+                    template: raw.promptIDs, idToToken: raw.idToToken)
 
-            print("directory: \(directory.path)")
-            print("model: \(manifest.modelID)")
-            print("window: \(manifest.maxAudioSamples) samples (\(manifest.maxAudioSeconds)s)")
-            print("prompt ids: \(raw.promptIDs) -> arabic: \(ids)")
+                print("directory: \(directory.path)")
+                print("model: \(manifest.modelID)")
+                print("window: \(manifest.maxAudioSamples) samples (\(manifest.maxAudioSeconds)s)")
+                print("prompt ids: \(raw.promptIDs) -> arabic: \(ids)")
+
+            case .nemotron:
+                let directory = try await NemotronArtifacts.ensurePresent { fraction in
+                    note("download \(Int(fraction * 100))%")
+                }
+                let metadata = try NemotronArtifacts.loadMetadata(at: directory)
+                let languages = NemotronArtifacts.promptLanguages(at: directory)
+
+                print("directory: \(directory.path)")
+                print("model: \(NemotronArtifacts.repo)")
+                print("chunk: \(metadata.chunkMs.map { "\($0) ms" } ?? "from the bundle")")
+                // Both have to be there for the language gate to hold: `auto`
+                // so the decoder reports rather than assumes, `ar` so Arabic is
+                // a language it knows at all.
+                print(
+                    "languages: \(languages.count)"
+                        + " (auto: \(languages.contains("auto")), ar: \(languages.contains("ar")))")
+            }
         } catch {
             fail(error.localizedDescription)
         }
@@ -129,7 +149,7 @@ if arguments.first == "--fetch-asr" {
 if arguments.first == "--listen" {
     let store = MainActor.assumeIsolated { CaptionStore() }
     let pipeline = CaptionPipeline(
-        transcriber: ArabicTranscriber(),
+        transcriber: SpeechBackend.selected.makeRecognizer(),
         translator: Translator(),
         store: store
     )
@@ -180,7 +200,7 @@ if arguments.count >= 2, arguments[0] == "--file" {
         do {
             let store = await CaptionStore()
             let pipeline = CaptionPipeline(
-                transcriber: ArabicTranscriber(),
+                transcriber: SpeechBackend.selected.makeRecognizer(),
                 translator: modelID.map { Translator(modelID: $0) } ?? Translator(),
                 store: store
             )
@@ -223,7 +243,8 @@ if arguments.count == 2, arguments[0] == "--transcribe" {
     let path = arguments[1]
     runBlocking {
         do {
-            let transcriber = ArabicTranscriber()
+            let backend = SpeechBackend.selected
+            let transcriber = backend.makeRecognizer()
             try await transcriber.load { fraction in
                 note("asr \(Int(fraction * 100))%")
             }
@@ -231,7 +252,12 @@ if arguments.count == 2, arguments[0] == "--transcribe" {
             let started = Date()
             let arabic = try await transcriber.transcribe(samples)
             print(arabic)
-            note(String(format: "decode %.2fs", Date().timeIntervalSince(started)))
+            note(
+                String(
+                    format: "%@ decode %.2fs for %.1fs of audio",
+                    backend.rawValue,
+                    Date().timeIntervalSince(started),
+                    Double(samples.count) / Double(AudioSegmenter.sampleRate)))
         } catch {
             fail(error.localizedDescription)
         }
@@ -281,5 +307,7 @@ print(
       Ayn --listen
       Ayn --hud-preview
       Ayn --fetch-asr
+
+    AYN_ASR=cohere|nemotron selects the speech model for all of these.
     """)
 exit(2)

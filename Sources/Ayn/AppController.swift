@@ -17,7 +17,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     public override init() {
         pipeline = CaptionPipeline(
-            transcriber: ArabicTranscriber(),
+            transcriber: SpeechBackend.selected.makeRecognizer(),
             translator: Translator(),
             store: store
         )
