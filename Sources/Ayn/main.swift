@@ -152,11 +152,7 @@ if arguments.first == "--fetch-asr" {
 
 if arguments.first == "--listen" {
     let store = MainActor.assumeIsolated { CaptionStore() }
-    let pipeline = CaptionPipeline(
-        transcriber: SpeechBackend.selected.makeRecognizer(),
-        translator: Translator(),
-        store: store
-    )
+    let pipeline = CaptionPipeline.app(store: store)
     pipeline.logTimings = true
     pipeline.onCaption = { index, english in
         print("[\(index)] \(english)")
@@ -203,11 +199,7 @@ if arguments.count >= 2, arguments[0] == "--file" {
     runBlocking {
         do {
             let store = await CaptionStore()
-            let pipeline = CaptionPipeline(
-                transcriber: SpeechBackend.selected.makeRecognizer(),
-                translator: modelID.map { Translator(modelID: $0) } ?? Translator(),
-                store: store
-            )
+            let pipeline = CaptionPipeline.app(modelID: modelID, store: store)
             pipeline.logTimings = true
             // The slices below are fed as fast as they can be copied, not in
             // real time, so every queue fills at once on a file longer than the

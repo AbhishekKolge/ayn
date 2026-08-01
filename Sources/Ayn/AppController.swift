@@ -16,11 +16,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var didRestartAfterStarvation = false
 
     public override init() {
-        pipeline = CaptionPipeline(
-            transcriber: SpeechBackend.selected.makeRecognizer(),
-            translator: Translator(),
-            store: store
-        )
+        pipeline = CaptionPipeline.app(store: store)
         super.init()
     }
 

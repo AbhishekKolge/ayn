@@ -10,7 +10,7 @@ import AynCore
 /// fast enough to follow a real stream without also rising to meet speech. The
 /// underlying problem is that loudness does not distinguish speech from a busy
 /// room, and no constant makes it. A trained detector does.
-public actor SpeechDetector {
+public actor SpeechDetector: VoiceActivityDetecting {
     public enum DetectorError: LocalizedError {
         case notLoaded
 

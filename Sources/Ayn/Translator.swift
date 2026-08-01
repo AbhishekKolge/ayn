@@ -13,7 +13,7 @@ import AynCore
 /// The model is loaded once and reused for the process lifetime. Loading is the
 /// slow part — several seconds and several GB — so it happens eagerly at
 /// launch, never on the first caption.
-public actor Translator {
+public actor Translator: Translating {
     /// Aya Expanse was the intended model — Cohere's own multilingual model,
     /// with Arabic among its flagship languages. It does not load: the only
     /// 4-bit MLX conversion has no LayerNorm biases where mlx-swift-lm's
