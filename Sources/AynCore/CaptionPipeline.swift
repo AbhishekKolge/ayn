@@ -1,5 +1,4 @@
 import Foundation
-import AynCore
 
 /// Rate-limits a translation in progress on its way to the screen.
 ///
@@ -29,7 +28,14 @@ public final class CaptionPipeline {
     /// Called for every finished caption, for the headless `--file` path.
     public var onCaption: ((Int, String) -> Void)?
 
-    private let detector = SpeechDetector()
+    /// A line describing what the process is holding, logged only when the
+    /// keep-warm finds the weights were evicted — the one moment the number
+    /// means something. Injected rather than called directly: the only thing
+    /// that can answer it is MLX, and the pipeline is deliberately reachable
+    /// without linking MLX.
+    public var memoryDescription: (@Sendable () -> String)?
+
+    private let detector: any VoiceActivityDetecting
     private let transcriber: any SpeechRecognizer
 
     /// The same recogniser again when it can decode incrementally, and nil when
@@ -37,7 +43,7 @@ public final class CaptionPipeline {
     /// instead of the decode queue.
     private let streaming: (any StreamingSpeechRecognizer)?
 
-    private let translator: Translator
+    private let translator: any Translating
     private let store: CaptionStore
 
     /// How much audio the consumer may fall behind before the oldest buffers
@@ -144,10 +150,16 @@ public final class CaptionPipeline {
         return Date().timeIntervalSince(lastActivityAt)
     }
 
-    public init(transcriber: any SpeechRecognizer, translator: Translator, store: CaptionStore) {
+    public init(
+        transcriber: any SpeechRecognizer,
+        translator: any Translating,
+        detector: any VoiceActivityDetecting,
+        store: CaptionStore
+    ) {
         self.transcriber = transcriber
         self.streaming = transcriber as? any StreamingSpeechRecognizer
         self.translator = translator
+        self.detector = detector
         self.store = store
     }
 
@@ -290,7 +302,7 @@ public final class CaptionPipeline {
             // Eviction is the moment the memory question is live, so this is
             // where the pool's size is worth a line: a cache sitting at its cap
             // next to evicted weights says the cap is still too high.
-            Log.write(MLXBufferPool.description)
+            if let memoryDescription { Log.write(memoryDescription()) }
         }
     }
 
