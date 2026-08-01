@@ -197,7 +197,17 @@ Everything the pipeline holds is bounded by construction: three caption lines,
 two exchanges of translation context, one 6 s segment, one 4096-sample VAD
 window. The KV cache is built fresh per translation and released with it.
 
-The one thing that was not bounded is MLX's buffer pool. MLX does not return
+Two things were not. The first was the queues between the stages: `AsyncStream`
+buffers without limit by default, so a consumer that falls behind is a queue
+that grows for as long as the call lasts, and the audio queue holds samples at
+64 KB a second. They are capped now — about five seconds of audio, four segments
+waiting to decode, four waiting to translate. Over the cap the oldest goes,
+which is the one whose caption is furthest from being live anyway, and the
+pipeline retires its index so the status dot does not spin for the rest of the
+session waiting on a caption that was thrown away. A dropped segment is a line
+in the log; a run of dropped audio is two, when it started and what it cost.
+
+The second is MLX's buffer pool. MLX does not return
 freed buffers to the system — it pools them for reuse — and the pool's ceiling
 defaults to the overall memory limit, itself 1.5x the device's recommended
 working set. On a 16 GB machine that is a licence to hold most of the machine.

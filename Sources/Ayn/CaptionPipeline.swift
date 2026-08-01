@@ -40,6 +40,31 @@ public final class CaptionPipeline {
     private let translator: Translator
     private let store: CaptionStore
 
+    /// How much audio the consumer may fall behind before the oldest buffers
+    /// are dropped.
+    ///
+    /// `AsyncStream` buffers without limit by default, which is not
+    /// backpressure but its absence — a consumer that falls behind is a queue
+    /// that grows for as long as the call lasts. Everything else the pipeline
+    /// holds is bounded by construction; these three queues were the only
+    /// places an hours-long session could accumulate.
+    ///
+    /// Capture delivers a buffer every ~20 ms, so this is about five seconds.
+    /// Segmentation and the VAD together cost a small fraction of real time, so
+    /// a five-second backlog is not a busy consumer that will catch up, it is a
+    /// stalled one — and the newest audio is the audio worth keeping.
+    private static let audioQueueDepth = 256
+
+    /// Segments allowed to queue for a decode or a translation.
+    ///
+    /// Each one holds up to a 6 s window of samples, which is the only queued
+    /// item large enough to matter in bytes — four of them is ~1.5 MB. A decode
+    /// is 0.4-0.8 s and a translation 0.5-0.9 s, so four already means the
+    /// caption at the back of the queue is seconds stale by the time it is
+    /// drawn. Past that the captions are no longer live and dropping the oldest
+    /// is what gets them back.
+    private static let segmentQueueDepth = 4
+
     private var segmenter: AudioSegmenter?
     private var nextIndex = 0
 
@@ -176,7 +201,8 @@ public final class CaptionPipeline {
             self?.enqueueSegment(samples)
         }
 
-        let (audioStream, audioContinuation) = AsyncStream<[Float]>.makeStream()
+        let (audioStream, audioContinuation) = AsyncStream<[Float]>.makeStream(
+            bufferingPolicy: .bufferingNewest(Self.audioQueueDepth))
         self.audioContinuation = audioContinuation
         audioTask = Task { [weak self] in
             for await samples in audioStream {
@@ -194,7 +220,8 @@ public final class CaptionPipeline {
             }
         }
 
-        let (decodeStream, decodeContinuation) = AsyncStream<(Int, [Float])>.makeStream()
+        let (decodeStream, decodeContinuation) = AsyncStream<(Int, [Float])>.makeStream(
+            bufferingPolicy: .bufferingNewest(Self.segmentQueueDepth))
         self.decodeContinuation = decodeContinuation
         decodeTask = Task { [weak self] in
             for await (index, samples) in decodeStream {
@@ -202,7 +229,8 @@ public final class CaptionPipeline {
             }
         }
 
-        let (translateStream, translateContinuation) = AsyncStream<(Int, String)>.makeStream()
+        let (translateStream, translateContinuation) = AsyncStream<(Int, String)>.makeStream(
+            bufferingPolicy: .bufferingNewest(Self.segmentQueueDepth))
         self.translateContinuation = translateContinuation
         translateTask = Task { [weak self] in
             for await (index, arabic) in translateStream {
@@ -249,7 +277,58 @@ public final class CaptionPipeline {
     }
 
     public func append(_ samples: [Float]) {
-        audioContinuation?.yield(samples)
+        guard let result = audioContinuation?.yield(samples) else { return }
+        switch result {
+        case .dropped(let discarded): noteAudioDrop(discarded.count)
+        case .enqueued: reportAudioDrops()
+        default: break
+        }
+    }
+
+    /// Audio the queue gave up because the consumer was behind, in samples.
+    ///
+    /// Counted rather than logged per buffer: capture delivers one every ~20 ms,
+    /// so a stall that wrote a line each would run the log to its 5 MB ceiling
+    /// in minutes and take the reason it started with it.
+    private let audioDropLock = NSLock()
+    private var droppedAudioSamples = 0
+
+    private func noteAudioDrop(_ samples: Int) {
+        audioDropLock.lock()
+        let first = droppedAudioSamples == 0
+        droppedAudioSamples += samples
+        audioDropLock.unlock()
+
+        guard first else { return }
+        Log.write("audio queue full, dropping the oldest buffers: the consumer is behind")
+    }
+
+    /// Closes out a run of drops, on the first buffer enqueued after one. A
+    /// stall is then two lines — that it started, and what it cost — rather
+    /// than one line per buffer for as long as it lasts.
+    private func reportAudioDrops() {
+        audioDropLock.lock()
+        let dropped = droppedAudioSamples
+        droppedAudioSamples = 0
+        audioDropLock.unlock()
+
+        guard dropped > 0 else { return }
+        Log.write(
+            String(
+                format: "audio queue drained, %.1fs of audio lost",
+                Double(dropped) / Double(AudioSegmenter.sampleRate)))
+    }
+
+    /// Retires a segment evicted from a full decode or translate queue.
+    ///
+    /// The queue hands back the element it gave up, which is not necessarily
+    /// the one just yielded, so this retires whatever came back rather than
+    /// assuming. Without it the segment stays in the store's outstanding set
+    /// for the life of the session and the status dot never stops spinning.
+    private func dropSegment(_ index: Int, from queue: String) {
+        Log.write("segment[\(index)] dropped, \(queue) queue full")
+        let store = self.store
+        Task { @MainActor in store.discard(index: index) }
     }
 
     /// Drops the previous session's queues and tasks without draining them.
@@ -281,6 +360,10 @@ public final class CaptionPipeline {
 
         segmenter = nil
         pendingSegments.removeAll()
+
+        audioDropLock.lock()
+        droppedAudioSamples = 0
+        audioDropLock.unlock()
     }
 
     /// Closes both queues and waits for every in-flight segment to land.
@@ -331,9 +414,11 @@ public final class CaptionPipeline {
         Task { @MainActor in store.beginSegment(index: index) }
 
         if streaming != nil {
+            // Drained on the audio consumer between one buffer and the next, so
+            // this holds one cut at a time and needs no ceiling of its own.
             pendingSegments.append(index)
-        } else {
-            decodeContinuation?.yield((index, samples))
+        } else if case .dropped(let discarded)? = decodeContinuation?.yield((index, samples)) {
+            dropSegment(discarded.0, from: "decode")
         }
     }
 
@@ -408,7 +493,9 @@ public final class CaptionPipeline {
             await MainActor.run { store.complete(index: index, text: "") }
             return
         }
-        translateContinuation?.yield((index, arabic))
+        if case .dropped(let discarded)? = translateContinuation?.yield((index, arabic)) {
+            dropSegment(discarded.0, from: "translate")
+        }
     }
 
     private func translate(index: Int, arabic: String) async {

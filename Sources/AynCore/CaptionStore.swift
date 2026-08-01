@@ -74,6 +74,20 @@ public final class CaptionStore {
         append("⚠")
     }
 
+    /// Retires a segment that will never produce a caption, without advancing
+    /// ordering.
+    ///
+    /// This is for a segment dropped off a full queue rather than one that was
+    /// worked on and failed, so there is nothing to show — `fail`'s marker
+    /// would push a caption that did survive off a three-line screen, and under
+    /// load there are several. Ordering is deliberately left alone: the
+    /// dropped segment is the oldest one *queued*, and an older one is
+    /// generally still being decoded or translated. Advancing past the dropped
+    /// index would suppress that one too.
+    public func discard(index: Int) {
+        finish(index: index)
+    }
+
     public func clear() {
         pending = nil
         lines.removeAll()

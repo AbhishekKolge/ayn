@@ -85,6 +85,29 @@ final class CaptionStoreTests: XCTestCase {
         XCTAssertFalse(store.isSegmentInFlight)
     }
 
+    func testDiscardClearsInFlightWithoutShowingAnything() {
+        let store = CaptionStore()
+
+        store.beginSegment(index: 0)
+        store.discard(index: 0)
+
+        XCTAssertEqual(store.lines, [], "a segment dropped under load has nothing to show")
+        XCTAssertFalse(store.isSegmentInFlight)
+    }
+
+    func testDiscardLeavesOrderingToTheSegmentsThatSurvive() {
+        let store = CaptionStore()
+
+        store.beginSegment(index: 0)
+        store.beginSegment(index: 1)
+        store.discard(index: 1)
+
+        XCTAssertTrue(
+            store.complete(index: 0, text: "still in flight"),
+            "dropping a queued segment must not suppress one already being worked on")
+        XCTAssertEqual(store.lines, ["still in flight"])
+    }
+
     func testClearResetsEverything() {
         let store = CaptionStore()
 
