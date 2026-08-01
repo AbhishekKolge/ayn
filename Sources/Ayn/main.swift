@@ -61,6 +61,10 @@ func note(_ message: String) {
 // without these the only way to test a change is a live call.
 let arguments = Array(CommandLine.arguments.dropFirst())
 
+// Before any entry point, because every one of them below reaches MLX and the
+// pool's default ceiling is the whole machine.
+MLXBufferPool.capped()
+
 // MARK: - App
 
 if arguments.isEmpty {
@@ -290,6 +294,9 @@ if arguments.count >= 2, arguments[0] == "--translate" {
                     format: "load %.1fs  translate %.2fs",
                     loaded.timeIntervalSince(started),
                     finished.timeIntervalSince(loaded)))
+            // The one place the buffer pool is directly observable without a
+            // call: one load, one generation, and the cap already applied.
+            note(MLXBufferPool.description)
         } catch {
             fail(error.localizedDescription)
         }

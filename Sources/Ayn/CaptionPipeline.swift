@@ -232,6 +232,10 @@ public final class CaptionPipeline {
         // exists to prevent, and seeing it means the interval is too long.
         if elapsed > 2 {
             Log.write(String(format: "keep-warm %.2fs (weights had been evicted)", elapsed))
+            // Eviction is the moment the memory question is live, so this is
+            // where the pool's size is worth a line: a cache sitting at its cap
+            // next to evicted weights says the cap is still too high.
+            Log.write(MLXBufferPool.description)
         }
     }
 
