@@ -65,6 +65,24 @@ public final class CaptionPipeline {
     /// is what gets them back.
     private static let segmentQueueDepth = 4
 
+    /// Whether a queue may drop when its consumer falls behind.
+    ///
+    /// True for live capture, where audio arrives for as long as the call lasts
+    /// and a backlog therefore has no ceiling of its own. False for a file,
+    /// which is its own bound: `--file` feeds slices in a tight loop rather
+    /// than in real time, so the queues fill immediately on anything longer
+    /// than the caps, and a debug path that quietly decodes less than it was
+    /// given is worse than one that holds the whole file.
+    public var dropsWhenBehind = true
+
+    private var audioPolicy: AsyncStream<[Float]>.Continuation.BufferingPolicy {
+        dropsWhenBehind ? .bufferingNewest(Self.audioQueueDepth) : .unbounded
+    }
+
+    private func segmentPolicy<T>() -> AsyncStream<T>.Continuation.BufferingPolicy {
+        dropsWhenBehind ? .bufferingNewest(Self.segmentQueueDepth) : .unbounded
+    }
+
     private var segmenter: AudioSegmenter?
     private var nextIndex = 0
 
@@ -202,7 +220,7 @@ public final class CaptionPipeline {
         }
 
         let (audioStream, audioContinuation) = AsyncStream<[Float]>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.audioQueueDepth))
+            bufferingPolicy: audioPolicy)
         self.audioContinuation = audioContinuation
         audioTask = Task { [weak self] in
             for await samples in audioStream {
@@ -221,7 +239,7 @@ public final class CaptionPipeline {
         }
 
         let (decodeStream, decodeContinuation) = AsyncStream<(Int, [Float])>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.segmentQueueDepth))
+            bufferingPolicy: segmentPolicy())
         self.decodeContinuation = decodeContinuation
         decodeTask = Task { [weak self] in
             for await (index, samples) in decodeStream {
@@ -230,7 +248,7 @@ public final class CaptionPipeline {
         }
 
         let (translateStream, translateContinuation) = AsyncStream<(Int, String)>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.segmentQueueDepth))
+            bufferingPolicy: segmentPolicy())
         self.translateContinuation = translateContinuation
         translateTask = Task { [weak self] in
             for await (index, arabic) in translateStream {

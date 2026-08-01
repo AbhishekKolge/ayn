@@ -209,6 +209,14 @@ if arguments.count >= 2, arguments[0] == "--file" {
                 store: store
             )
             pipeline.logTimings = true
+            // The slices below are fed as fast as they can be copied, not in
+            // real time, so every queue fills at once on a file longer than the
+            // caps. A file is finite and this path exists to report faithfully
+            // what the pipeline does with it, so it holds the whole thing.
+            // `AYN_QUEUE_DROP=1` puts the caps back, which is the only way to
+            // exercise them without a call that outruns the models.
+            pipeline.dropsWhenBehind =
+                ProcessInfo.processInfo.environment["AYN_QUEUE_DROP"] == "1"
             pipeline.onCaption = { index, english in
                 print("[\(index)] \(english)")
             }

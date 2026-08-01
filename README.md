@@ -207,6 +207,13 @@ pipeline retires its index so the status dot does not spin for the rest of the
 session waiting on a caption that was thrown away. A dropped segment is a line
 in the log; a run of dropped audio is two, when it started and what it cost.
 
+`--file` is the exception and holds everything. It feeds its slices as fast as
+it can copy them rather than in real time, so every queue fills at once, and a
+debug path that quietly decodes less than it was handed is worse than one that
+buffers a file whose own length is already the bound. `AYN_QUEUE_DROP=1` puts
+the caps back: on 185 s of concatenated fixtures it keeps 6 segments of the 35
+that path otherwise captions, and logs the 170 s it dropped to get there.
+
 The second is MLX's buffer pool. MLX does not return
 freed buffers to the system — it pools them for reuse — and the pool's ceiling
 defaults to the overall memory limit, itself 1.5x the device's recommended
