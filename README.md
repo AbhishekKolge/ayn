@@ -16,7 +16,8 @@ Everything runs on device. Audio and text never leave the machine.
 
       xcodebuild -downloadComponent MetalToolchain
 
-- ~6.5 GB of disk for the two models
+- ~7 GB of disk — half of it weights, half the Neural Engine's compile cache.
+  See [Disk](#disk).
 - Screen Recording permission. This is how macOS gates system-audio capture;
   the microphone is never opened.
 
@@ -190,6 +191,36 @@ stay on the machine, and writing them to a log file quietly undoes that.
 It is roughly three lines per caption, or about 150 KB an hour of continuous
 speech, and it starts over at 5 MB. Rotating it would keep two generations of
 something nobody reads twice.
+
+## Disk
+
+About 7 GB, in three places, none of them the app bundle. Measured after a
+first run with the default backend:
+
+| where | size | what |
+| ----- | ---- | ---- |
+| `~/Library/Caches/Ayn/` | 1.5 GB | the speech model, as downloaded |
+| `~/.cache/huggingface/hub/` | 2.1 GB | the translation model, as downloaded |
+| `~/Library/Caches/dev.abhishek.ayn/com.apple.e5rt.e5bundlecache/` | 3.5 GB | the speech model compiled for the Neural Engine |
+
+The third is the surprising one, and this app does not write it. CoreML
+compiles the Cohere graph for the ANE on first load and keeps the result —
+larger than the model it came from — under the app's cache container. That
+compile is the 15 s the first decode used to cost, so the cache is what stops
+it being paid again.
+
+It is keyed by model and by macOS build, not by session, so it is paid once
+rather than per call. A macOS update changes the key: the next launch compiles
+a fresh tree beside the old one, and nothing deletes the old one. Any of these
+three directories can be removed to reclaim the space; the app re-downloads or
+re-compiles what it needs on the next launch, slowly.
+
+`AYN_ASR=nemotron` adds 668 MB of weights and ~130 MB of compiled bundles on
+top of the above rather than in place of it, since selecting a backend does not
+remove the other one.
+
+Nothing here grows with the length of a call. The log does, and it is capped at
+5 MB.
 
 ## Memory over a long call
 
