@@ -17,7 +17,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
 
     public override init() {
         pipeline = CaptionPipeline(
-            transcriber: ArabicTranscriber(),
+            transcriber: SpeechBackend.selected.makeRecognizer(),
             translator: Translator(),
             store: store
         )
@@ -91,8 +91,18 @@ public final class AppController: NSObject, NSApplicationDelegate {
         isListening = false
         capture?.stop()
         capture = nil
-        status.phase = .idle
-        Task { await pipeline.finish() }
+        // Not `.idle` yet. `startListening` gates on `.idle` and `finish` is
+        // asynchronous, so going idle here lets a second Listen run `begin`
+        // against a pipeline that is still draining — which replaces the queues
+        // that drain is waiting on and strands the keep-warm task, leaving an
+        // inference firing every 20 s for the rest of the process. A busy phase
+        // holds the button until the last caption has landed.
+        status.phase = .loading("Stopping")
+        Task {
+            await pipeline.finish()
+            status.phase = .idle
+            Log.write("stopListening: drained")
+        }
     }
 
     private func handle(_ event: CaptureEvent) {

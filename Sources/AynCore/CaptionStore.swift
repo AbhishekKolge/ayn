@@ -14,27 +14,30 @@ public final class CaptionStore {
     public private(set) var lines: [String] = []
     public private(set) var isSegmentInFlight = false
 
-    /// Provisional text for the sentence still being spoken.
+    /// The caption for the segment in flight, while the translator is still
+    /// writing it.
     ///
-    /// Shown below the settled lines and replaced as more audio arrives, then
-    /// cleared when the real caption for that utterance lands. It is guesswork
-    /// by construction — the speaker has not finished — so it is never written
-    /// into `lines`, where it would scroll a finished caption off screen.
-    public private(set) var preview: String?
+    /// Not a guess. The utterance is over and the Arabic is decoded; this is
+    /// the caption itself arriving a few tokens at a time, which is why the HUD
+    /// draws it exactly like a settled line. It sits outside `lines` only
+    /// because it is not final — appending each partial would scroll three real
+    /// captions off screen to show one being typed — and it moves into `lines`
+    /// unchanged the moment the last token lands.
+    public private(set) var pending: String?
 
     private var lastAcceptedIndex = -1
     private var outstanding = Set<Int>()
 
     public init() {}
 
-    /// Sets the provisional text for the sentence in progress.
-    public func setPreview(_ text: String) {
+    /// Sets the caption being written for the segment in flight.
+    public func setPending(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        preview = trimmed.isEmpty ? nil : trimmed
+        pending = trimmed.isEmpty ? nil : trimmed
     }
 
-    public func clearPreview() {
-        preview = nil
+    public func clearPending() {
+        pending = nil
     }
 
     public func beginSegment(index: Int) {
@@ -51,9 +54,10 @@ public final class CaptionStore {
 
         // A blank decode still advances ordering — it happened, it just has
         // nothing to show. Appending it would push a real caption off screen.
-        // The settled caption supersedes whatever the preview guessed for this
-        // utterance, so it goes regardless of whether there is text to show.
-        preview = nil
+        // The finished text supersedes whatever was written so far for this
+        // utterance, so the pending line goes regardless of whether there is
+        // anything to show in its place.
+        pending = nil
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -64,14 +68,45 @@ public final class CaptionStore {
 
     public func fail(index: Int) {
         finish(index: index)
-        preview = nil
+        pending = nil
         guard index > lastAcceptedIndex else { return }
         lastAcceptedIndex = index
         append("⚠")
     }
 
+    /// Retires a segment that will never produce a caption, without advancing
+    /// ordering.
+    ///
+    /// This is for a segment dropped off a full queue rather than one that was
+    /// worked on and failed, so there is nothing to show — `fail`'s marker
+    /// would push a caption that did survive off a three-line screen, and under
+    /// load there are several. Ordering is deliberately left alone: the
+    /// dropped segment is the oldest one *queued*, and an older one is
+    /// generally still being decoded or translated. Advancing past the dropped
+    /// index would suppress that one too.
+    public func discard(index: Int) {
+        finish(index: index)
+    }
+
+    /// Retires every segment still outstanding, for a session dropped rather
+    /// than drained.
+    ///
+    /// `discard` is one segment a full queue gave up; this is the same case for
+    /// a whole session. Closing the queues and cancelling their consumers
+    /// leaves whatever was still queued unable to reach `complete` or `fail`,
+    /// and an index the store never hears about again holds the in-flight
+    /// marker on for the life of the process.
+    ///
+    /// Lines and ordering are deliberately untouched: the captions on screen
+    /// are still the last thing that was said, and segment indices do not
+    /// restart with the session.
+    public func discardOutstanding() {
+        outstanding.removeAll()
+        isSegmentInFlight = false
+    }
+
     public func clear() {
-        preview = nil
+        pending = nil
         lines.removeAll()
         outstanding.removeAll()
         isSegmentInFlight = false

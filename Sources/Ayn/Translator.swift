@@ -93,7 +93,19 @@ public actor Translator {
         }
     }
 
-    public func translate(_ arabic: String, context: [TranslationExchange]) async throws -> String {
+    /// Translates one utterance, optionally reporting the sentence as it forms.
+    ///
+    /// `onPartial` is what removes the translation from the perceived lag. A
+    /// caption is short — twenty tokens or so — but generating it still takes
+    /// most of a second, and without this the screen stays blank for all of it
+    /// and then fills at once. Drawing each chunk as it arrives puts the first
+    /// English word up in about a tenth of that. The returned string is the
+    /// same either way; the callback only changes when it is seen.
+    public func translate(
+        _ arabic: String,
+        context: [TranslationExchange],
+        onPartial: (@Sendable (String) -> Void)? = nil
+    ) async throws -> String {
         guard let container else { throw TranslatorError.notLoaded }
 
         let messages = TranslationPrompt.messages(
@@ -108,6 +120,7 @@ public actor Translator {
             }
         }
         let limit = TranslationPrompt.maxTokens(forArabic: arabic)
+        let parameters = GenerateParameters(maxTokens: limit, temperature: 0)
 
         return try await container.perform { modelContext in
             let input = try await modelContext.processor.prepare(
@@ -119,31 +132,22 @@ public actor Translator {
                     // reaches the chat template; templates without it ignore it.
                     additionalContext: ["enable_thinking": false]
                 ))
-            // Two `generate` overloads differ only in whether the visitor takes
-            // `[Int]` or `Int`, so both the closure parameter and the result
-            // type have to be spelled out or the call is ambiguous.
-            let result: GenerateResult = try MLXLMCommon.generate(
-                input: input,
-                parameters: GenerateParameters(maxTokens: limit, temperature: 0),
-                context: modelContext
-            ) { (_: [Int]) in .more }
-            return Self.stripReasoning(result.output)
-        }
-    }
 
-    /// Removes a `<think>` block if one survives `enable_thinking: false`.
-    ///
-    /// A hybrid model that ignores the flag would otherwise put its reasoning
-    /// on screen as the caption. An unterminated block means the token cap cut
-    /// it off mid-thought, and there is no translation to salvage.
-    static func stripReasoning(_ output: String) -> String {
-        guard let start = output.range(of: "<think>") else {
-            return output.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard let end = output.range(of: "</think>") else { return "" }
+            // The overloads returning `GenerateResult` all take a `didGenerate`
+            // visitor and are deprecated; this one takes none, which is what
+            // selects it.
+            let stream: AsyncStream<Generation> = try MLXLMCommon.generate(
+                input: input, parameters: parameters, context: modelContext)
 
-        var remainder = output
-        remainder.removeSubrange(start.lowerBound..<end.upperBound)
-        return remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            var output = ""
+            for await generation in stream {
+                guard let chunk = generation.chunk else { continue }
+                output += chunk
+                guard let onPartial else { continue }
+                let visible = ReasoningFilter.visiblePrefix(output)
+                if !visible.isEmpty { onPartial(visible) }
+            }
+            return ReasoningFilter.stripped(output)
+        }
     }
 }

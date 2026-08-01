@@ -16,6 +16,11 @@ let package = Package(
         // 1.1, which FluidAudio (1.3+) cannot coexist with — mlx-swift-lm
         // drops that dependency entirely, so this move fixes both problems.
         .package(url: "https://github.com/ml-explore/mlx-swift-lm.git", exact: "3.31.4"),
+        // Declared directly, at the version mlx-swift-lm already resolves to,
+        // only so `MLX.Memory` is importable: the buffer pool defaults to a
+        // limit of the whole machine and has to be capped for a process that
+        // runs for hours. Nothing else here uses MLX below the LM layer.
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.31.6"),
         // The `#hubDownloader()` / `#huggingFaceTokenizerLoader()` macros expand
         // into references to `HubClient` and `Tokenizers`, so both have to be
         // visible at the call site — which means declaring them directly rather
@@ -39,6 +44,7 @@ let package = Package(
             name: "Ayn",
             dependencies: [
                 "AynCore",
+                .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 // Supplies the `#hubDownloader()` / `#huggingFaceTokenizerLoader()`

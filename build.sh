@@ -25,6 +25,11 @@ cd "${ROOT}"
 # -skipPackagePluginValidation: mlx-swift ships a CudaBuild plugin.
 # -skipMacroValidation: MLXHuggingFace ships the macros the translator needs.
 # Both otherwise require interactive trust that a script cannot give.
+#
+# ENABLE_CODE_COVERAGE=NO because the scheme xcodebuild generates for a package
+# turns it on, which put -profile-generate on the Release compile of Ayn: every
+# basic block counted at runtime, and a default.profraw dropped next to the
+# working directory on exit. Neither belongs in the binary being timed.
 xcodebuild build \
     -scheme Ayn \
     -destination 'platform=macOS' \
@@ -32,6 +37,7 @@ xcodebuild build \
     -derivedDataPath "${DERIVED}" \
     -skipPackagePluginValidation \
     -skipMacroValidation \
+    ENABLE_CODE_COVERAGE=NO \
     CODE_SIGNING_ALLOWED=NO
 
 rm -rf "${APP}"

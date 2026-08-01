@@ -6,7 +6,7 @@ import AynCore
 ///
 /// The loaded manager lives for the process. Loading compiles CoreML graphs and
 /// takes seconds, so it happens once at launch rather than per session.
-public actor ArabicTranscriber {
+public actor ArabicTranscriber: SpeechRecognizer {
     public enum TranscriberError: LocalizedError {
         case notLoaded
 
