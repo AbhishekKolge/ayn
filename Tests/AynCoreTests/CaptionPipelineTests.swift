@@ -60,9 +60,14 @@ final class CaptionPipelineTests: XCTestCase {
         return (pipeline, recognizer)
     }
 
-    /// Polls until the store is waiting on at least one segment, up to a second.
+    /// Polls until the store is waiting on at least one segment.
+    ///
+    /// Generous rather than tight: it returns the moment the condition holds,
+    /// so the budget only costs anything when the answer is going to be a
+    /// failure anyway — and a shared CI runner is slower than the machine this
+    /// was written on in ways that have nothing to do with the code.
     private func waitForSegmentInFlight(_ store: CaptionStore) async -> Bool {
-        for _ in 0..<200 {
+        for _ in 0..<600 {
             if await MainActor.run(body: { store.isSegmentInFlight }) { return true }
             try? await Task.sleep(nanoseconds: 5_000_000)
         }

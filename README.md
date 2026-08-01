@@ -318,5 +318,18 @@ callback is now an hour of evidence.
     swift test
 
 The tested logic lives in `AynCore`, which imports neither FluidAudio nor
-MLX nor AppKit. That isolation is what keeps the suite at under a tenth of a
-second instead of triggering a CoreML build.
+MLX nor AppKit. That isolation is what keeps the suite itself at under a tenth
+of a second, and what lets a change to the tested code be rechecked without
+recompiling anything that needs CoreML.
+
+It does not make a cold `swift test` cheap. SwiftPM builds every target in the
+package, not only the ones the tests link, so a clean checkout pays for MLX and
+FluidAudio and the executable before it runs a single test — 77 s here with the
+dependency clones already cached. The isolation is worth having for the
+edit-test loop, which is where the time would otherwise go; it is not a way out
+of the first build.
+
+CI runs both on every push and pull request, on macOS because nothing in this
+package builds anywhere else. It also fails the build on a compiler warning:
+several of them become errors under the Swift 6 language mode, and finding that
+out during the migration is worse than finding it out now.
