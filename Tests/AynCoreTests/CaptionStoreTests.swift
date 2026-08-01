@@ -108,6 +108,40 @@ final class CaptionStoreTests: XCTestCase {
         XCTAssertEqual(store.lines, ["still in flight"])
     }
 
+    func testDiscardOutstandingRetiresEverySegmentStillInFlight() {
+        let store = CaptionStore()
+
+        store.beginSegment(index: 0)
+        store.beginSegment(index: 1)
+        store.beginSegment(index: 2)
+        store.complete(index: 0, text: "landed")
+        store.discardOutstanding()
+
+        XCTAssertFalse(
+            store.isSegmentInFlight,
+            "a session dropped without draining must not hold the marker on forever")
+        XCTAssertEqual(store.lines, ["landed"], "captions already on screen survive the teardown")
+    }
+
+    func testDiscardOutstandingLeavesOrderingAlone() {
+        let store = CaptionStore()
+
+        store.beginSegment(index: 0)
+        store.beginSegment(index: 1)
+        store.complete(index: 1, text: "one")
+        store.discardOutstanding()
+
+        // Segment indices are monotonic for the life of the process, so the
+        // next session carries on from where this one stopped and the ordering
+        // guard has to carry on with it.
+        store.beginSegment(index: 2)
+        XCTAssertTrue(store.complete(index: 2, text: "two"))
+        XCTAssertFalse(
+            store.complete(index: 0, text: "stranded"),
+            "a segment the teardown gave up must not reappear behind the ones that landed")
+        XCTAssertEqual(store.lines, ["one", "two"])
+    }
+
     func testClearResetsEverything() {
         let store = CaptionStore()
 

@@ -88,6 +88,23 @@ public final class CaptionStore {
         finish(index: index)
     }
 
+    /// Retires every segment still outstanding, for a session dropped rather
+    /// than drained.
+    ///
+    /// `discard` is one segment a full queue gave up; this is the same case for
+    /// a whole session. Closing the queues and cancelling their consumers
+    /// leaves whatever was still queued unable to reach `complete` or `fail`,
+    /// and an index the store never hears about again holds the in-flight
+    /// marker on for the life of the process.
+    ///
+    /// Lines and ordering are deliberately untouched: the captions on screen
+    /// are still the last thing that was said, and segment indices do not
+    /// restart with the session.
+    public func discardOutstanding() {
+        outstanding.removeAll()
+        isSegmentInFlight = false
+    }
+
     public func clear() {
         pending = nil
         lines.removeAll()

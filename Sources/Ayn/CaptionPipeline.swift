@@ -204,7 +204,7 @@ public final class CaptionPipeline {
         // caller is not supposed to do this — `AppController` now holds the
         // Listen button until the drain completes — but the cost of it
         // happening anyway is a leak that only shows up hours later.
-        tearDown()
+        await tearDown()
 
         // The cap comes from the model manifest, which `prepare` has already
         // loaded. Reading it is an actor hop, which is why `begin` is async.
@@ -337,6 +337,15 @@ public final class CaptionPipeline {
                 Double(dropped) / Double(AudioSegmenter.sampleRate)))
     }
 
+    /// Forgets a run of drops without reporting it, for a session being torn
+    /// down. Its own method because `NSLock` cannot be taken in an async
+    /// function, and the only caller is one.
+    private func forgetAudioDrops() {
+        audioDropLock.lock()
+        droppedAudioSamples = 0
+        audioDropLock.unlock()
+    }
+
     /// Retires a segment evicted from a full decode or translate queue.
     ///
     /// The queue hands back the element it gave up, which is not necessarily
@@ -357,7 +366,7 @@ public final class CaptionPipeline {
     /// that matters is that nothing from it is still running. It deliberately
     /// does not flush the segmenter: that would push a stray utterance into a
     /// pipeline being rebuilt underneath it.
-    private func tearDown() {
+    private func tearDown() async {
         keepWarmTask?.cancel()
         keepWarmTask = nil
 
@@ -378,10 +387,16 @@ public final class CaptionPipeline {
 
         segmenter = nil
         pendingSegments.removeAll()
+        forgetAudioDrops()
 
-        audioDropLock.lock()
-        droppedAudioSamples = 0
-        audioDropLock.unlock()
+        // Everything above was closed without draining, so any segment still
+        // sitting in a queue — or waiting on a streaming transcript — will
+        // never reach `complete` or `fail`, and the store would hold it
+        // outstanding for the rest of the process. Awaited rather than fired at
+        // the MainActor, so it cannot land after the first segment of the
+        // session being started and retire that one instead.
+        let store = self.store
+        await MainActor.run { store.discardOutstanding() }
     }
 
     /// Closes both queues and waits for every in-flight segment to land.
@@ -508,7 +523,11 @@ public final class CaptionPipeline {
                 // promise that transcripts stay off disk.
                 Log.write("segment[\(index)] dropped, not Arabic speech")
             }
-            await MainActor.run { store.complete(index: index, text: "") }
+            // The ordering verdict is discarded inside the closure rather than
+            // outside it: `complete` is `@discardableResult`, but a
+            // single-expression closure returns it anyway and that makes the
+            // MainActor hop itself look like an unused result.
+            await MainActor.run { _ = store.complete(index: index, text: "") }
             return
         }
         if case .dropped(let discarded)? = translateContinuation?.yield((index, arabic)) {
@@ -557,7 +576,7 @@ public final class CaptionPipeline {
         }
 
         markActivity()
-        await MainActor.run { store.complete(index: index, text: english) }
+        await MainActor.run { _ = store.complete(index: index, text: english) }
         onCaption?(index, english)
     }
 }
