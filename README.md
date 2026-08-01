@@ -210,10 +210,21 @@ compile is the 15 s the first decode used to cost, so the cache is what stops
 it being paid again.
 
 It is keyed by model and by macOS build, not by session, so it is paid once
-rather than per call. A macOS update changes the key: the next launch compiles
-a fresh tree beside the old one, and nothing deletes the old one. Any of these
-three directories can be removed to reclaim the space; the app re-downloads or
-re-compiles what it needs on the next launch, slowly.
+rather than per call: `com.apple.e5rt.e5bundlecache/<build>/<model hash>/`. A
+macOS update changes the key, and the next launch compiles a fresh tree under
+the new one.
+
+The old tree does not survive that. CoreML removes the builds it is no longer
+running the next time it loads a model — planting a tree under a made-up build
+and then decoding one fixture leaves the cache with only the current build,
+every time. So the ceiling here is one build's worth, not one per update, and
+the app needs no cleanup of its own. This paragraph previously said the
+opposite; it was reasoning about how a cache keyed by build must behave rather
+than watching what this one does.
+
+Any of these three directories can still be removed by hand to reclaim the
+space; the app re-downloads or re-compiles what it needs on the next launch,
+slowly.
 
 `AYN_ASR=nemotron` adds 668 MB of weights and ~130 MB of compiled bundles on
 top of the above rather than in place of it, since selecting a backend does not
