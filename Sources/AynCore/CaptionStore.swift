@@ -22,19 +22,32 @@ public final class CaptionStore {
     /// into `lines`, where it would scroll a finished caption off screen.
     public private(set) var preview: String?
 
+    /// True when `preview` holds a settled caption being generated rather than
+    /// a guess at a sentence still being spoken.
+    ///
+    /// Both arrive here because both are text that is about to be replaced, and
+    /// both belong in the same place on screen. They are told apart only so the
+    /// HUD can draw them differently: a guess is dimmed to say it will change,
+    /// while a caption that is merely still arriving is the caption, and
+    /// styling it as provisional would make every one of them flash as it
+    /// settled.
+    public private(set) var isPreviewSettling = false
+
     private var lastAcceptedIndex = -1
     private var outstanding = Set<Int>()
 
     public init() {}
 
     /// Sets the provisional text for the sentence in progress.
-    public func setPreview(_ text: String) {
+    public func setPreview(_ text: String, settling: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         preview = trimmed.isEmpty ? nil : trimmed
+        isPreviewSettling = preview == nil ? false : settling
     }
 
     public func clearPreview() {
         preview = nil
+        isPreviewSettling = false
     }
 
     public func beginSegment(index: Int) {
@@ -54,6 +67,7 @@ public final class CaptionStore {
         // The settled caption supersedes whatever the preview guessed for this
         // utterance, so it goes regardless of whether there is text to show.
         preview = nil
+        isPreviewSettling = false
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
@@ -65,6 +79,7 @@ public final class CaptionStore {
     public func fail(index: Int) {
         finish(index: index)
         preview = nil
+        isPreviewSettling = false
         guard index > lastAcceptedIndex else { return }
         lastAcceptedIndex = index
         append("⚠")
@@ -72,6 +87,7 @@ public final class CaptionStore {
 
     public func clear() {
         preview = nil
+        isPreviewSettling = false
         lines.removeAll()
         outstanding.removeAll()
         isSegmentInFlight = false
