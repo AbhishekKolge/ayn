@@ -91,20 +91,15 @@ public struct HUDView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if let preview = store.preview {
-                // A guess at a sentence still being spoken is dimmed and
-                // italic, because it will be rewritten when the speaker
-                // finishes and styling it like a settled caption would make
-                // every correction look like a bug.
-                //
-                // A settled caption still being written is drawn as the caption
-                // it already is. It occupies this same slot and moves into
-                // `lines` unchanged when the last token lands, so there is
-                // nothing to see at the moment it settles.
-                Text(preview)
+            if let pending = store.pending {
+                // Drawn exactly like the newest settled line, because that is
+                // what it is — the caption for the utterance that just ended,
+                // arriving a few tokens at a time. It occupies this slot and
+                // moves into `lines` unchanged when the last token lands, so
+                // there is nothing to see at the moment it settles. Styling it
+                // as provisional would make every caption flash instead.
+                Text(pending)
                     .font(.system(size: 15))
-                    .italic(store.isPreviewSettling ? false : true)
-                    .foregroundStyle(store.isPreviewSettling ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if store.isSegmentInFlight {

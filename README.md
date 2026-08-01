@@ -72,31 +72,27 @@ Measured warm: decode 0.4-0.8 s, translate 0.5-0.9 s. Lag is dominated by how
 long the speaker keeps talking, since a caption cannot be produced until the
 utterance ends.
 
-Neither model is the bottleneck, and two things that are not inference used to
-cost more than either.
+Nothing is shown before the utterance ends. There was a live preview once —
+Cohere re-decoded the open segment on a 1.2 s timer and translated the guess, so
+dimmed text appeared while the speaker was still going. It was removed. The
+models are single-slot actors and the preview went through both, so while anyone
+was talking they ran at close to a full duty cycle producing text that the real
+caption was about to overwrite; a cut arriving mid-tick waited out a decode and
+a translation it had no use for. A guess costs the caption behind it more than
+the guess is worth.
 
-The first is contention. The recogniser and the translator are each an actor —
-one slot — and the live preview goes through both. While anyone is talking the
-preview loop runs at close to a full duty cycle, so a cut arriving mid-tick
-waited out a decode and a translation for a guess that the settled caption was
-about to replace. The preview now stands aside: it does not start a tick while
-a settled caption is in flight, and a tick already running drops its result the
-moment a cut happens.
+The caption itself is still written out rather than dropped in whole. A caption
+is twenty tokens and takes most of a second, which was a second of blank screen
+followed by a sentence at once, so the tokens go to the screen as they generate,
+throttled to about 12 updates a second. This is not a guess — the utterance is
+over and the Arabic is decoded — so it is drawn like any other caption and moves
+into the settled lines unchanged when the last token lands.
 
-The second is that the translation was invisible until it was finished. A
-caption is twenty tokens and still takes most of a second, which was a second
-of blank screen followed by a whole sentence at once. It is now drawn as it
-generates, throttled to about 12 updates a second, into the same line the
-preview uses — so the settled caption replaces it in place when it lands.
-
-What is left is the decode, and only a streaming recogniser removes it. Under
+What is left is the decode. Only a streaming recogniser removes it: under
 `AYN_ASR=nemotron` the decode at the cut measures 0.02-0.03 s against Cohere's
 0.4-0.8 s on the same clips, because the audio was consumed as it arrived and
-the cut only asks for the transcript. That work did not get cheaper, it moved:
-it is spread across the seconds the speaker was talking rather than paid at the
-end. The same move is what makes the preview affordable, since reading a running
-transcript costs nothing where re-decoding the open segment costs a decode per
-tick and grows with the square of the utterance.
+the cut only asks for the transcript. That work did not get cheaper, it moved
+into the seconds the speaker was talking anyway.
 
 Only Arabic is captioned. English on the call, laughter and other non-speech
 produce no line. This costs nothing: the decoder is asked which language it

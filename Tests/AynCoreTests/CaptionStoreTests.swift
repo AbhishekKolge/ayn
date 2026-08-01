@@ -97,52 +97,55 @@ final class CaptionStoreTests: XCTestCase {
         XCTAssertTrue(store.complete(index: 0, text: "one"), "ordering restarts after a clear")
     }
 
-    func testPreviewIsShownSeparatelyFromSettledLines() {
+    func testPendingIsHeldOutOfTheSettledLines() {
         let store = CaptionStore()
 
         store.complete(index: 0, text: "settled")
-        store.setPreview("still speaking")
+        store.setPending("still being writ")
 
-        XCTAssertEqual(store.lines, ["settled"], "a guess must not enter the caption history")
-        XCTAssertEqual(store.preview, "still speaking")
+        XCTAssertEqual(
+            store.lines, ["settled"],
+            "an unfinished caption must not enter the history and scroll a real one off")
+        XCTAssertEqual(store.pending, "still being writ")
     }
 
-    func testSettledCaptionSupersedesThePreview() {
+    func testCompletionMovesThePendingLineIntoTheHistory() {
         let store = CaptionStore()
 
-        store.setPreview("half a sen")
+        store.setPending("half a sen")
         store.complete(index: 0, text: "half a sentence, finished")
 
-        XCTAssertNil(store.preview)
+        XCTAssertNil(store.pending)
         XCTAssertEqual(store.lines, ["half a sentence, finished"])
     }
 
-    func testBlankFinalStillClearsThePreview() {
+    func testBlankFinalStillClearsThePendingLine() {
         let store = CaptionStore()
 
-        store.setPreview("misheard noise")
+        store.setPending("misheard noise")
         store.complete(index: 0, text: "   ")
 
-        XCTAssertNil(store.preview, "a guess must not outlive the utterance it guessed at")
+        XCTAssertNil(
+            store.pending, "a half-written caption must not outlive the segment it belongs to")
         XCTAssertEqual(store.lines, [])
     }
 
-    func testFailureClearsThePreview() {
+    func testFailureClearsThePendingLine() {
         let store = CaptionStore()
 
-        store.setPreview("half a sen")
+        store.setPending("half a sen")
         store.beginSegment(index: 0)
         store.fail(index: 0)
 
-        XCTAssertNil(store.preview)
+        XCTAssertNil(store.pending)
         XCTAssertEqual(store.lines, ["⚠"])
     }
 
-    func testEmptyPreviewTextIsTreatedAsNoPreview() {
+    func testEmptyPendingTextIsTreatedAsNone() {
         let store = CaptionStore()
 
-        store.setPreview("   ")
+        store.setPending("   ")
 
-        XCTAssertNil(store.preview)
+        XCTAssertNil(store.pending)
     }
 }

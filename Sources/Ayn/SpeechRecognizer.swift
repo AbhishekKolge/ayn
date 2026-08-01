@@ -21,20 +21,16 @@ public protocol SpeechRecognizer: Actor {
 
 /// A recogniser that decodes while the speaker is still talking.
 ///
-/// Cohere has no incremental decoder, so the live preview under it has to
-/// re-decode the whole open segment on every tick: the work to show a 6 s
-/// utterance grows with the square of its length, and the decode it queues
-/// behind is the settled caption everyone is actually waiting for. A streaming
-/// model consumes each chunk once and hands back the transcript so far for
-/// nothing, which is what this protocol exists to let the pipeline use.
+/// Cohere has no incremental decoder, so a cut under it pays for the whole
+/// utterance at once — 0.4-0.8 s of decode after the speaker has already
+/// stopped, on top of the translation. A streaming model consumes each chunk as
+/// the audio arrives, so the cut only asks for what is already decoded and the
+/// caption starts translating almost immediately. The work is the same; it
+/// happens during the sentence instead of after it.
 public protocol StreamingSpeechRecognizer: SpeechRecognizer {
     /// Feeds audio to the running decode. Cheap and incremental: cost tracks
     /// the samples handed over, not the utterance so far.
     func appendStreaming(_ samples: [Float]) async throws
-
-    /// The transcript so far, without ending the utterance. No inference — the
-    /// tokens are already decoded, this only detokenises them.
-    func partialTranscript() async -> String
 
     /// Ends the utterance and returns its final transcript, leaving the
     /// recogniser ready for the next one.
@@ -48,10 +44,10 @@ public protocol StreamingSpeechRecognizer: SpeechRecognizer {
 ///
 /// Cohere is the default because it is the one measured on Arabic here.
 /// Nemotron is selected with `AYN_ASR=nemotron`; it decodes incrementally,
-/// which removes the preview's re-decode entirely, but its Arabic comes from
-/// NeMo training that leans Modern Standard and it has not been shown to hold
-/// dialect the way Cohere does. Compare them with `--transcribe` before
-/// trusting one on a call.
+/// which takes the decode out of the wait after the speaker stops, but its
+/// Arabic comes from NeMo training that leans Modern Standard and it has not
+/// been shown to hold dialect the way Cohere does. Compare them with
+/// `--transcribe` before trusting one on a call.
 public enum SpeechBackend: String, CaseIterable {
     case cohere
     case nemotron

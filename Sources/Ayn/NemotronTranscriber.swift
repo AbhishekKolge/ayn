@@ -7,9 +7,9 @@ import AynCore
 /// Decodes 16 kHz mono audio into text with Nemotron Speech 3.5, incrementally.
 ///
 /// The reason to have this at all is `appendStreaming`: Nemotron consumes the
-/// utterance in 320 ms chunks and keeps a running transcript, so the live
-/// preview costs one chunk of work per chunk of audio instead of re-decoding
-/// everything said so far on every tick.
+/// utterance in 320 ms chunks as the audio arrives, so the cut at the end of an
+/// utterance costs 0.02-0.03 s instead of the 0.4-0.8 s Cohere spends decoding
+/// the whole thing once the speaker has already stopped.
 ///
 /// Language is never named. `auto` leaves the decoder to report what it heard,
 /// which is what lets `ArabicGate` tell Arabic from English downstream —
@@ -79,13 +79,6 @@ public actor NemotronTranscriber: StreamingSpeechRecognizer {
     public func appendStreaming(_ samples: [Float]) async throws {
         guard let manager else { throw TranscriberError.notLoaded }
         _ = try await manager.process(audioBuffer: Self.buffer(samples))
-    }
-
-    /// Detokenises what has been decoded so far. No inference.
-    public func partialTranscript() async -> String {
-        guard let manager else { return "" }
-        return await manager.getPartialTranscript()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func finishStreaming() async throws -> String {
