@@ -2,12 +2,14 @@ import Foundation
 
 /// Decides whether a decoded segment is Arabic speech worth captioning.
 ///
-/// The decoder is told the audio is Arabic, so English does not come back as
-/// English — it comes back as Arabic-script transliteration, "hi how are you"
-/// as "هاي هاو آر يو". A script test cannot see that, so this gate only rejects
-/// what the characters themselves give away: non-Arabic output, written
-/// laughter, and decoder loops. Transliteration passes here by design;
-/// `TranslationPrompt`'s skip sentinel is what catches it.
+/// A character test can only work because `CoherePromptTemplate` asks the
+/// decoder which language it heard rather than naming one for it. English
+/// therefore comes back as English, in Latin script, where this gate can see
+/// it. Under the old forced-`<|ar|>` prompt it came back as invented Arabic
+/// that no filter could tell from speech.
+///
+/// Three things are rejected: output carrying no Arabic, written laughter, and
+/// decoder loops.
 public enum ArabicGate {
     public enum Verdict: Equatable {
         case keep
