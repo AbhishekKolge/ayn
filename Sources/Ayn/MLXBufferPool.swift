@@ -1,3 +1,4 @@
+import AynCore
 import Foundation
 import MLX
 
@@ -19,26 +20,13 @@ import MLX
 /// The cap is a real limit and not a hint: over it, MLX reclaims from the pool
 /// on the next allocation.
 enum MLXBufferPool {
-    /// Measured on `--translate` with one caption-length sentence, which is the
-    /// shape the app actually runs: uncapped, the pool parks 273 MB after a
-    /// single generation and never gives it back. Capping it at 256, 64 and
-    /// even 2 MB produced the same 0.53 s translation — the recycling this pool
-    /// buys is worth nothing at batch one, so the limit is set by what is safe
-    /// to hold rather than by what is fast.
-    ///
-    /// 64 MB, then: a rounding error beside 2.2 GB of resident weights, and
-    /// still room for a prefill's intermediates. `AYN_MLX_CACHE_MB` re-runs
-    /// that experiment without a rebuild.
-    private static let defaultLimitBytes = 64 * 1024 * 1024
-
+    /// 64 MB: a rounding error beside 2.2 GB of resident weights, and still
+    /// room for a prefill's intermediates. `AYN_MLX_CACHE_MB` re-runs the
+    /// experiment behind that number without a rebuild. `MLXCacheLimit` holds
+    /// both, since the decision is testable and applying it is not.
     static func capped() {
-        var limit = defaultLimitBytes
-        if let override = ProcessInfo.processInfo.environment["AYN_MLX_CACHE_MB"],
-            let megabytes = Int(override), megabytes >= 0
-        {
-            limit = megabytes * 1024 * 1024
-        }
-        MLX.Memory.cacheLimit = limit
+        MLX.Memory.cacheLimit = MLXCacheLimit.bytes(
+            megabytes: ProcessInfo.processInfo.environment["AYN_MLX_CACHE_MB"])
     }
 
     /// `active`/`cache`/`peak` in megabytes, for a log line.
