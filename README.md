@@ -280,12 +280,38 @@ either direction, and falls to 276 MB once the queues drain — weights and
 working set, which is where it began. Nothing accumulated across 717
 translations.
 
-Two things that run does not cover. The 6.1 GB peak in its first seconds is
-`--file` reading the whole hour in before it feeds any of it, which is the
-exception above rather than anything capture does. And feeding faster than real
-time is what makes the run useful — it is an hour of speech in seven minutes —
-but it means the queues are pressured in a way a call does not pressure them.
-The capture path's own hour has not been measured this way.
+The 6.1 GB peak in that run's first seconds is `--file` reading the whole hour
+in before it feeds any of it, which is the buffering exception above rather than
+anything capture does.
+
+What it could not show is the shape a call actually has. Feeding faster than the
+audio arrives is what fits an hour of speech into seven minutes, and it is also
+what pressures the queues in a way no call does. `AYN_FILE_REALTIME=1` feeds the
+same file at the cadence capture delivers, which costs the hour but is the only
+way to ask the question honestly:
+
+| the same hour of audio | wall clock | translations | resident, steady |
+| --- | --- | --- | --- |
+| as fast as it copies, caps off | 399 s | 717 | 477-846 MB |
+| as fast as it copies, caps on | 3.53 s | 5 | — |
+| at a call's speed, caps on | 3619.40 s | 720 | 162-238 MB |
+
+The middle row is the copy loop defeating the caps rather than the caps
+misbehaving: audio arrives faster than any decoder could consume it, so the
+queues are permanently full and almost everything is correctly thrown away. It
+is why `--file` turns them off by default, and why it could never answer the
+question underneath.
+
+An hour of captioning holds under 240 MB and does not trend upward across it —
+226 MB averaged over the third ten minutes, 178 MB over the sixth. The queues
+stay near empty because the pipeline is not close to being the slow part: a 6 s
+utterance costs about a second to decode and translate, so nothing accumulates
+to drop, and **the caps never engaged once in 720 captions**. They are
+insurance against a stall, not a thing the app relies on to keep up.
+
+What remains unmeasured is capture itself — ScreenCaptureKit delivering the
+audio rather than a file standing in for it. Everything above the capture
+callback is now an hour of evidence.
 
 ## Tests
 
