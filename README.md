@@ -210,10 +210,21 @@ compile is the 15 s the first decode used to cost, so the cache is what stops
 it being paid again.
 
 It is keyed by model and by macOS build, not by session, so it is paid once
-rather than per call. A macOS update changes the key: the next launch compiles
-a fresh tree beside the old one, and nothing deletes the old one. Any of these
-three directories can be removed to reclaim the space; the app re-downloads or
-re-compiles what it needs on the next launch, slowly.
+rather than per call: `com.apple.e5rt.e5bundlecache/<build>/<model hash>/`. A
+macOS update changes the key, and the next launch compiles a fresh tree under
+the new one.
+
+The old tree does not survive that. CoreML removes the builds it is no longer
+running the next time it loads a model — planting a tree under a made-up build
+and then decoding one fixture leaves the cache with only the current build,
+every time. So the ceiling here is one build's worth, not one per update, and
+the app needs no cleanup of its own. This paragraph previously said the
+opposite; it was reasoning about how a cache keyed by build must behave rather
+than watching what this one does.
+
+Any of these three directories can still be removed by hand to reclaim the
+space; the app re-downloads or re-compiles what it needs on the next launch,
+slowly.
 
 `AYN_ASR=nemotron` adds 668 MB of weights and ~130 MB of compiled bundles on
 top of the above rather than in place of it, since selecting a backend does not
@@ -269,12 +280,38 @@ either direction, and falls to 276 MB once the queues drain — weights and
 working set, which is where it began. Nothing accumulated across 717
 translations.
 
-Two things that run does not cover. The 6.1 GB peak in its first seconds is
-`--file` reading the whole hour in before it feeds any of it, which is the
-exception above rather than anything capture does. And feeding faster than real
-time is what makes the run useful — it is an hour of speech in seven minutes —
-but it means the queues are pressured in a way a call does not pressure them.
-The capture path's own hour has not been measured this way.
+The 6.1 GB peak in that run's first seconds is `--file` reading the whole hour
+in before it feeds any of it, which is the buffering exception above rather than
+anything capture does.
+
+What it could not show is the shape a call actually has. Feeding faster than the
+audio arrives is what fits an hour of speech into seven minutes, and it is also
+what pressures the queues in a way no call does. `AYN_FILE_REALTIME=1` feeds the
+same file at the cadence capture delivers, which costs the hour but is the only
+way to ask the question honestly:
+
+| the same hour of audio | wall clock | translations | resident, steady |
+| --- | --- | --- | --- |
+| as fast as it copies, caps off | 399 s | 717 | 477-846 MB |
+| as fast as it copies, caps on | 3.53 s | 5 | — |
+| at a call's speed, caps on | 3619.40 s | 720 | 162-238 MB |
+
+The middle row is the copy loop defeating the caps rather than the caps
+misbehaving: audio arrives faster than any decoder could consume it, so the
+queues are permanently full and almost everything is correctly thrown away. It
+is why `--file` turns them off by default, and why it could never answer the
+question underneath.
+
+An hour of captioning holds under 240 MB and does not trend upward across it —
+226 MB averaged over the third ten minutes, 178 MB over the sixth. The queues
+stay near empty because the pipeline is not close to being the slow part: a 6 s
+utterance costs about a second to decode and translate, so nothing accumulates
+to drop, and **the caps never engaged once in 720 captions**. They are
+insurance against a stall, not a thing the app relies on to keep up.
+
+What remains unmeasured is capture itself — ScreenCaptureKit delivering the
+audio rather than a file standing in for it. Everything above the capture
+callback is now an hour of evidence.
 
 ## Tests
 

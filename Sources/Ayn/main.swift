@@ -224,7 +224,23 @@ if arguments.count >= 2, arguments[0] == "--file" {
             // Feed in 100 ms slices so the segmenter sees the same frame cadence
             // a live stream produces, rather than one enormous buffer.
             let slice = AudioSegmenter.sampleRate / 10
-            for offset in stride(from: 0, to: samples.count, by: slice) {
+
+            // `AYN_FILE_REALTIME=1` also feeds them at the cadence a live
+            // stream produces, which is the only way to put the queues under a
+            // call's pressure rather than a copy loop's. It costs the length of
+            // the file to find out: an hour of audio takes an hour.
+            let paced = ProcessInfo.processInfo.environment["AYN_FILE_REALTIME"] == "1"
+            let pacer = SlicePacer(sliceSeconds: 0.1)
+            let feedStarted = Date()
+
+            for (index, offset) in stride(from: 0, to: samples.count, by: slice).enumerated() {
+                if paced {
+                    let wait = pacer.secondsToWait(
+                        beforeSlice: index, elapsed: Date().timeIntervalSince(feedStarted))
+                    if wait > 0 {
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    }
+                }
                 pipeline.append(Array(samples[offset..<min(offset + slice, samples.count)]))
             }
             await pipeline.finish()

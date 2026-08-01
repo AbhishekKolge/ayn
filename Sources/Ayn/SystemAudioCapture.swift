@@ -3,16 +3,6 @@ import AynCore
 import Foundation
 import ScreenCaptureKit
 
-public enum CaptureEvent: Equatable, Sendable {
-    case started
-    case permissionDenied
-    case noDisplay
-    case streamFailed
-    /// Audio stopped arriving mid-session — an output device change or a wake
-    /// from sleep. The caller restarts once before surfacing an error.
-    case starved
-}
-
 /// Captures system output audio via ScreenCaptureKit.
 ///
 /// A 2x2 video stream is configured because `SCStream` requires a display

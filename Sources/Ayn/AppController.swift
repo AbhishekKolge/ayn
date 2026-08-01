@@ -12,8 +12,9 @@ public final class AppController: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var capture: SystemAudioCapture?
     private var isListening = false
-    /// The starvation watchdog gets one restart before the error surfaces.
-    private var didRestartAfterStarvation = false
+    /// How many times a starving stream is worth restarting, and what to say
+    /// when it is not.
+    private var recovery = CaptureRecovery()
 
     public override init() {
         pipeline = CaptionPipeline.app(store: store)
@@ -61,7 +62,7 @@ public final class AppController: NSObject, NSApplicationDelegate {
         guard case .idle = status.phase else { return }
 
         isListening = true
-        didRestartAfterStarvation = false
+        recovery.beginSession()
         store.clear()
         status.phase = .loading("Starting")
         Log.write("startListening: begin")
@@ -102,35 +103,22 @@ public final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func handle(_ event: CaptureEvent) {
-        switch event {
-        case .started:
+        switch recovery.response(to: event) {
+        case .listening:
             status.phase = .listening
 
-        case .permissionDenied:
-            isListening = false
-            status.phase = .error("Screen Recording permission needed")
-            openScreenRecordingSettings()
-
-        case .noDisplay:
-            isListening = false
-            status.phase = .error("No display available to capture from")
-
-        case .streamFailed:
-            isListening = false
-            status.phase = .error("Audio capture failed to start")
-
-        case .starved:
-            // One silent restart: an output device change kills the stream
-            // without an error, and reporting that to the user helps nobody if
-            // restarting fixes it.
-            guard !didRestartAfterStarvation else {
-                isListening = false
-                status.phase = .error("Audio stopped — try Listen again")
-                return
-            }
-            didRestartAfterStarvation = true
+        case .restart:
             capture?.stop()
             capture?.start()
+
+        case .fail(let message):
+            isListening = false
+            status.phase = .error(message)
+
+        case .failAndOpenSettings(let message):
+            isListening = false
+            status.phase = .error(message)
+            openScreenRecordingSettings()
         }
     }
 
