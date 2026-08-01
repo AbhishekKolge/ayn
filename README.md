@@ -260,6 +260,22 @@ This matters here because of what the model choice already established — the
 weights only stay resident on a machine with room to spare, and a pool growing
 beside them is what takes that room away.
 
+Measured end to end, since every number above is an argument that something is
+bounded rather than evidence that it is: 60.3 minutes of Arabic audio through
+`--file`, which decodes and translates every segment rather than dropping any,
+is 714 decodes and 717 translations in 399 s. Resident memory sampled every two
+seconds stays between 477 and 846 MB for the length of the run with no trend in
+either direction, and falls to 276 MB once the queues drain — weights and
+working set, which is where it began. Nothing accumulated across 717
+translations.
+
+Two things that run does not cover. The 6.1 GB peak in its first seconds is
+`--file` reading the whole hour in before it feeds any of it, which is the
+exception above rather than anything capture does. And feeding faster than real
+time is what makes the run useful — it is an hour of speech in seven minutes —
+but it means the queues are pressured in a way a call does not pressure them.
+The capture path's own hour has not been measured this way.
+
 ## Tests
 
     swift test
