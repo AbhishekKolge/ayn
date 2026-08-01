@@ -108,21 +108,27 @@ public actor Translator: Translating {
     ) async throws -> String {
         guard let container else { throw TranslatorError.notLoaded }
 
-        let messages = TranslationPrompt.messages(
+        // `PromptMessage` is Sendable and `Chat.Message` is not, so the prompt
+        // crosses into the closure below in the form that is allowed to and is
+        // converted on the other side. Building it out here instead captures a
+        // non-Sendable array in a `@Sendable` closure, which is a warning today
+        // and an error under the Swift 6 language mode.
+        let prompt = TranslationPrompt.messages(
             arabic: arabic,
             context: context,
             foldSystemIntoFirstUser: foldsSystemPrompt
-        ).map {
-            switch $0.role {
-            case .system: return Chat.Message.system($0.content)
-            case .user: return Chat.Message.user($0.content)
-            case .assistant: return Chat.Message.assistant($0.content)
-            }
-        }
+        )
         let limit = TranslationPrompt.maxTokens(forArabic: arabic)
         let parameters = GenerateParameters(maxTokens: limit, temperature: 0)
 
         return try await container.perform { modelContext in
+            let messages = prompt.map {
+                switch $0.role {
+                case .system: return Chat.Message.system($0.content)
+                case .user: return Chat.Message.user($0.content)
+                case .assistant: return Chat.Message.assistant($0.content)
+                }
+            }
             let input = try await modelContext.processor.prepare(
                 input: UserInput(
                     chat: messages,
