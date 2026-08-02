@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  # A second push to the same branch makes the first run's answer irrelevant.
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # macOS, because the executable target needs AppKit, ScreenCaptureKit and
+    # CoreML. None of it builds on the cheaper Linux runners, so there is
+    # nothing to gain by trying.
+    #
+    # `latest` rather than a pinned image: the package needs macOS 15 or newer
+    # and nothing more specific, and a pinned label is a workflow that breaks
+    # on the day that image is retired. Pin it if a runner upgrade ever breaks
+    # the build — that is the failure worth reacting to, not one worth
+    # pre-empting.
+    runs-on: macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # `swift test` builds every target in the package, not only the ones the
+      # tests link — so this pays for MLX, FluidAudio and the whole executable
+      # whether or not a test touches them. Caching is what keeps that off the
+      # clock for every run after the first.
+      - name: Cache dependencies and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build
+            ~/.swiftpm
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: ${{ runner.os }}-spm-
+
+      - name: Build
+        run: |
+          set -o pipefail
+          swift build 2>&1 | tee build.log
+
+      # Reads the log the build above produced rather than building again: a
+      # second `swift build` recompiles nothing and therefore reports nothing,
+      # so the check would pass by having nothing to look at.
+      #
+      # Worth its own step because the Swift 6 language mode turns some of these
+      # into errors, and the time to find that out is before the migration.
+      - name: Check for warnings
+        run: |
+          if grep -E "warning:" build.log; then
+            echo "::error::the build is not warning-clean"
+            exit 1
+          fi
+
+      - name: Test
+        run: swift test
