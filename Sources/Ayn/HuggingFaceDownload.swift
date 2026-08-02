@@ -1,3 +1,4 @@
+import AynCore
 import Foundation
 
 /// A minimal Hugging Face repository fetcher.
@@ -11,6 +12,7 @@ enum HuggingFaceDownload {
         case listingFailed(String, Int)
         case fileFailed(String, Int)
         case malformedListing(String)
+        case truncated(String, expected: Int, actual: Int)
 
         var errorDescription: String? {
             switch self {
@@ -20,6 +22,12 @@ enum HuggingFaceDownload {
                 return "Could not download '\(path)' from Hugging Face (HTTP \(status))"
             case let .malformedListing(path):
                 return "Hugging Face returned an unexpected listing for '\(path)'"
+            case let .truncated(path, expected, actual):
+                // Named rather than described as corruption: the next run
+                // re-downloads it, so what the reader needs is which file and
+                // that trying again is the answer.
+                return
+                    "'\(path)' downloaded incompletely (\(actual) bytes of \(expected)) — run again"
             }
         }
     }
@@ -55,8 +63,7 @@ enum HuggingFaceDownload {
 
             // Size is the cheap integrity check the HF tree API gives us for
             // free; a truncated or HTML-error-page download will not match.
-            let existing = (try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? Int
-            if existing == file.size {
+            if DownloadedFile.state(at: destination, expecting: file.size) == .present {
                 completed += file.size
                 progress(total > 0 ? Double(completed) / Double(total) : 1.0)
                 continue
@@ -77,6 +84,18 @@ enum HuggingFaceDownload {
 
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: temporary, to: destination)
+
+            // The same check the loop opens with, applied to what this run just
+            // wrote. Without it the size test only ever ran against files an
+            // earlier run left behind: a transfer that ended early under a 200
+            // was moved into place unexamined and loaded as weights, and the
+            // next launch quietly re-downloaded it. The failure landed inside
+            // CoreML, one layer below anything that could name the cause.
+            if case .wrongSize(let actual) = DownloadedFile.state(
+                at: destination, expecting: file.size)
+            {
+                throw DownloadError.truncated(file.path, expected: file.size, actual: actual)
+            }
 
             completed += file.size
             progress(total > 0 ? Double(completed) / Double(total) : 1.0)
