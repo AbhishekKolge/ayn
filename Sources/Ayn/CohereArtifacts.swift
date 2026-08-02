@@ -69,9 +69,18 @@ public enum CohereArtifacts {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         if missingEntries(at: directory).isEmpty {
-            progress(1.0)
-            try validate(at: directory)
-            return directory
+            do {
+                try validate(at: directory)
+                progress(1.0)
+                return directory
+            } catch {
+                // Present and wrong. See NemotronArtifacts: the fetch below
+                // replaces only the files whose size does not match, so this
+                // repairs a truncated cache instead of leaving every later
+                // launch to fail on it.
+                Log.write(
+                    "cache present but invalid (\(error.localizedDescription)) — refetching")
+            }
         }
 
         try await HuggingFaceDownload.fetch(

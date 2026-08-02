@@ -1,3 +1,4 @@
+import AynCore
 import Foundation
 
 /// The subset of Nemotron's `metadata.json` this app reads.
@@ -76,9 +77,22 @@ public enum NemotronArtifacts {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         if missingEntries(at: directory).isEmpty {
-            progress(1.0)
-            try validate(at: directory)
-            return directory
+            do {
+                try validate(at: directory)
+                progress(1.0)
+                return directory
+            } catch {
+                // Everything the cache should hold is there and something about
+                // it is wrong — a transfer that ended early under a 200 leaves a
+                // file that exists and is short. Falling through to the download
+                // is what repairs it: the fetch compares each file against the
+                // size the tree API reports and replaces only the ones that do
+                // not match. Giving up here instead is what made a corrupt cache
+                // permanent, since every later launch took this same path and
+                // failed the same way.
+                Log.write(
+                    "cache present but invalid (\(error.localizedDescription)) — refetching")
+            }
         }
 
         // Optional entries are fetched too — they are only optional in the
