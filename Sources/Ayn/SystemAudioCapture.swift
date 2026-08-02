@@ -18,10 +18,28 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     private let onSamples: ([Float]) -> Void
     private let onEvent: (CaptureEvent) -> Void
 
-    private var stream: SCStream?
     private let converter = AudioFormatConverter()
+
+    /// Everything below is written from one queue and read from another:
+    /// buffers arrive on the capture queue, the starvation timer fires on
+    /// `timerQueue`, and `start`/`stop` are called from whichever thread owns
+    /// the button. None of that is synchronised by the frameworks involved.
+    ///
+    /// An aligned `Date` is unlikely to tear on this hardware, so the bug this
+    /// prevents is not one that was being seen. It is a race by the memory
+    /// model regardless, and the kind the Swift 6 language mode stops
+    /// accepting.
+    private let stateLock = NSLock()
+    private var stream: SCStream?
     private var sawFirstBuffer = false
     private var lastBufferAt = Date()
+    private var starvationTimer: DispatchSourceTimer?
+
+    private func withState<T>(_ body: () -> T) -> T {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return body()
+    }
 
     /// Timers are queue-based rather than `Timer`/`DispatchQueue.main`.
     ///
@@ -31,7 +49,6 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     /// source on a private queue has no such dependency and behaves the same
     /// under `NSApplication.run`.
     private let timerQueue = DispatchQueue(label: "dev.abhishek.ayn.capture-timers")
-    private var starvationTimer: DispatchSourceTimer?
 
     public init(
         onSamples: @escaping ([Float]) -> Void,
@@ -43,7 +60,7 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
     }
 
     public func start() {
-        sawFirstBuffer = false
+        withState { sawFirstBuffer = false }
 
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) {
             [weak self] content, error in
@@ -75,11 +92,22 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
 
     }
 
+    /// Safe to call from anywhere, and twice: the starvation timer calls it
+    /// from `timerQueue` while the Listen button may be calling it from the
+    /// main thread.
+    ///
+    /// The two handles are taken out under the lock and acted on outside it.
+    /// `stopCapture` is the framework's, and holding a lock across a call that
+    /// may come back into this object is how a deadlock gets written.
     public func stop() {
-        starvationTimer?.cancel()
-        starvationTimer = nil
-        stream?.stopCapture()
-        stream = nil
+        let (timer, current): (DispatchSourceTimer?, SCStream?) = withState {
+            let taken = (starvationTimer, stream)
+            starvationTimer = nil
+            stream = nil
+            return taken
+        }
+        timer?.cancel()
+        current?.stopCapture()
     }
 
     private func beginCapture(with filter: SCContentFilter) async {
@@ -96,7 +124,7 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
             try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: .global())
             try await stream.startCapture()
-            self.stream = stream
+            withState { self.stream = stream }
             Log.write("SCStream startCapture returned")
 
             // Started is started. Waiting to see a buffer first treats a quiet
@@ -107,27 +135,36 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
             onEvent(.started)
             beginStarvationWatch()
         } catch {
+            // Not a permission failure, whatever it is. TCC gates the content
+            // query, and reaching here means that query already succeeded — so
+            // reporting `.permissionDenied` sent the user to a Settings pane
+            // showing the permission they already have, with nothing to change
+            // and no other error to read.
             Log.write("SCStream startCapture threw: \(error.localizedDescription)")
             stop()
-            onEvent(.permissionDenied)
+            onEvent(.streamFailed)
         }
     }
 
     private func beginStarvationWatch() {
-        lastBufferAt = Date()
-        starvationTimer?.cancel()
+        let previous: DispatchSourceTimer? = withState {
+            lastBufferAt = Date()
+            let taken = starvationTimer
+            starvationTimer = nil
+            return taken
+        }
+        previous?.cancel()
 
         let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            guard Date().timeIntervalSince(self.lastBufferAt) > Self.starvationTimeout else {
-                return
-            }
+            let idle = self.withState { Date().timeIntervalSince(self.lastBufferAt) }
+            guard idle > Self.starvationTimeout else { return }
             self.stop()
             self.onEvent(.starved)
         }
-        starvationTimer = timer
+        withState { starvationTimer = timer }
         timer.resume()
     }
 
@@ -135,7 +172,7 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
         _ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of outputType: SCStreamOutputType
     ) {
-        lastBufferAt = Date()
+        withState { lastBufferAt = Date() }
 
         guard sampleBuffer.isValid, let buffer = sampleBuffer.asPCMBuffer else { return }
 
@@ -143,8 +180,11 @@ public final class SystemAudioCapture: NSObject, SCStreamDelegate, SCStreamOutpu
         // the same audio captured live means the capture changed the signal,
         // and the format it arrives in is the first suspect: reading
         // interleaved stereo as planar yields exactly that kind of garble.
-        if !sawFirstBuffer {
-            sawFirstBuffer = true
+        let isFirst = withState {
+            defer { sawFirstBuffer = true }
+            return !sawFirstBuffer
+        }
+        if isFirst {
             let format = buffer.format
             Log.write(
                 "capture format: \(format.sampleRate)Hz ch=\(format.channelCount) "
